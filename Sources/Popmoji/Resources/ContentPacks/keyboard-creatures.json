@@ -1,0 +1,152 @@
+{
+  "id": "keyboard-creatures",
+  "name": "Keyboard Creatures",
+  "version": 1,
+  "items": [
+    {
+      "id": "keyboard-creatures:table_flip",
+      "kind": "kaomoji",
+      "name": "table_flip",
+      "description": "Table flip",
+      "category": "Keyboard Creatures",
+      "aliases": [
+        "ragequit",
+        "table_flip"
+      ],
+      "tags": [
+        "anger",
+        "rage"
+      ],
+      "textValue": "(╯°□°)╯︵ ┻━┻",
+      "assetPath": null,
+      "altText": "Table flip",
+      "source": "keyboard-creatures"
+    },
+    {
+      "id": "keyboard-creatures:table_repair",
+      "kind": "kaomoji",
+      "name": "table_repair",
+      "description": "Table repair",
+      "category": "Keyboard Creatures",
+      "aliases": [
+        "calmdown"
+      ],
+      "tags": [
+        "calm",
+        "repair"
+      ],
+      "textValue": "┬─┬ ノ( ゜-゜ノ)",
+      "assetPath": null,
+      "altText": "Table repair",
+      "source": "keyboard-creatures"
+    },
+    {
+      "id": "keyboard-creatures:classic_shrug",
+      "kind": "kaomoji",
+      "name": "classic_shrug",
+      "description": "Classic shrug",
+      "category": "Keyboard Creatures",
+      "aliases": [
+        "text_shrug"
+      ],
+      "tags": [
+        "confused",
+        "whatever"
+      ],
+      "textValue": "¯\\_(ツ)_/¯",
+      "assetPath": null,
+      "altText": "Classic shrug",
+      "source": "keyboard-creatures"
+    },
+    {
+      "id": "keyboard-creatures:finger_guns",
+      "kind": "kaomoji",
+      "name": "finger_guns",
+      "description": "Finger guns",
+      "category": "Keyboard Creatures",
+      "aliases": [
+        "fingerguns"
+      ],
+      "tags": [
+        "cool",
+        "playful"
+      ],
+      "textValue": "(☞ﾟヮﾟ)☞",
+      "assetPath": null,
+      "altText": "Finger guns",
+      "source": "keyboard-creatures"
+    },
+    {
+      "id": "keyboard-creatures:suspicious",
+      "kind": "kaomoji",
+      "name": "suspicious",
+      "description": "Suspicious",
+      "category": "Keyboard Creatures",
+      "aliases": [
+        "text_sus"
+      ],
+      "tags": [
+        "judging",
+        "skeptical"
+      ],
+      "textValue": "(¬_¬)",
+      "assetPath": null,
+      "altText": "Suspicious",
+      "source": "keyboard-creatures"
+    },
+    {
+      "id": "keyboard-creatures:celebration",
+      "kind": "kaomoji",
+      "name": "celebration",
+      "description": "Celebration",
+      "category": "Keyboard Creatures",
+      "aliases": [
+        "text_celebrate"
+      ],
+      "tags": [
+        "happy",
+        "party"
+      ],
+      "textValue": "(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧",
+      "assetPath": null,
+      "altText": "Celebration",
+      "source": "keyboard-creatures"
+    },
+    {
+      "id": "keyboard-creatures:hug",
+      "kind": "kaomoji",
+      "name": "hug",
+      "description": "Hug",
+      "category": "Keyboard Creatures",
+      "aliases": [
+        "text_hug"
+      ],
+      "tags": [
+        "love",
+        "comfort"
+      ],
+      "textValue": "(づ｡◕‿‿◕｡)づ",
+      "assetPath": null,
+      "altText": "Hug",
+      "source": "keyboard-creatures"
+    },
+    {
+      "id": "keyboard-creatures:deal_with_it",
+      "kind": "kaomoji",
+      "name": "deal_with_it",
+      "description": "Deal with it",
+      "category": "Keyboard Creatures",
+      "aliases": [
+        "dealwithit"
+      ],
+      "tags": [
+        "cool",
+        "sunglasses"
+      ],
+      "textValue": "(⌐■_■)",
+      "assetPath": null,
+      "altText": "Deal with it",
+      "source": "keyboard-creatures"
+    }
+  ]
+}

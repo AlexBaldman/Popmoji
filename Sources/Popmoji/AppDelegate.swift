@@ -128,6 +128,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Routes a picker selection through Unicode insertion or image copy, surfacing failures after hiding the picker.
     private func chooseFromPicker(_ item: ContentItem) {
         picker.hide()
+        if item.kind != .unicodeEmoji, let text = item.textValue {
+            guard Accessibility.trusted, let targetApp else { Inserter.copy(text); return }
+            Inserter.insert(text, into: targetApp) { [weak self] success in
+                if !success { self?.showInsertionFailure() }
+            }
+            return
+        }
         if item.kind != .unicodeEmoji {
             let adapter = MacOSImageInsertionAdapter(resolver: BundledContentAssetResolver())
             guard let targetApp else {
