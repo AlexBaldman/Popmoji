@@ -19,11 +19,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Test searchable content and clipboard failure paths
-        run: swift test --filter CustomContentVerticalSliceTests
+        run: swift test
       - name: Build and verify the signed app bundle
         run: bash scripts/build.sh
       - name: Verify packaged content paths
         run: |
           resources="dist/Popmoji.app/Contents/Resources/Popmoji_Popmoji.bundle"
+          test -f "$resources/ContentPacks/keyboard-creatures.json"
           test -f "$resources/ContentPacks/pickleball.json"
           test -f "$resources/ContentPacks/pickleball/ball.png"
