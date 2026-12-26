@@ -55,7 +55,7 @@ final class EmojiTile: NSButton {
         setAccessibilityLabel(item.altText)
         setAccessibilityHelp(item.kind == .unicodeEmoji
             ? "Insert :\(item.name):. Right-click for favorites and custom aliases."
-            : "Insert :\(item.name):.")
+            : "Insert :\(item.name):. Right-click for favorites.")
     }
     required init?(coder: NSCoder) { fatalError() }
     /// Draws the selection background, content preview, and optional favorite indicator.
@@ -64,7 +64,8 @@ final class EmojiTile: NSButton {
             Palette.lavender.setFill(); NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 12, yRadius: 12).fill()
         }
         if let image = previewImage {
-            image.draw(in: bounds.insetBy(dx: 11, dy: 8), from: .zero, operation: .sourceOver, fraction: 1)
+            let side = min(bounds.width - 22, bounds.height - 16)
+            image.draw(in: NSRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side), from: .zero, operation: .sourceOver, fraction: 1)
         } else {
             let font = item.kind == .unicodeEmoji ? (NSFont(name: "Apple Color Emoji", size: 29) ?? NSFont.systemFont(ofSize: 29)) : NSFont.systemFont(ofSize: 11)
             let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Palette.ink]
@@ -88,12 +89,13 @@ final class EmojiTile: NSButton {
     }
     override func mouseEntered(with event: NSEvent) { onHover?() }
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard item.kind == .unicodeEmoji else { return nil }
         let menu = NSMenu()
         let favoriteItem = NSMenuItem(title: favorite ? "Remove from Favorites" : "Add to Favorites", action: #selector(toggleFavorite), keyEquivalent: "")
         favoriteItem.target = self; menu.addItem(favoriteItem)
-        let aliasItem = NSMenuItem(title: "Set Custom Alias…", action: #selector(addAlias), keyEquivalent: "")
-        aliasItem.target = self; menu.addItem(aliasItem)
+        if item.kind == .unicodeEmoji {
+            let aliasItem = NSMenuItem(title: "Set Custom Alias…", action: #selector(addAlias), keyEquivalent: "")
+            aliasItem.target = self; menu.addItem(aliasItem)
+        }
         return menu
     }
     @objc private func choose() { onChoose?() }
@@ -135,7 +137,7 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
     private var keyMonitor: Any?
     private var targetName: String?
     private var lastTrusted = false
-    private let columns = 8
+    private var columns = 8
 
     /// Builds the picker with Unicode content and any successfully loaded optional packs.
     init(library: EmojiLibrary, preferences: Preferences) {
@@ -255,12 +257,12 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
     func refresh() {
         let source: [ContentItem]
         switch category {
-        case "Favorites": source = prefs.favorites.compactMap { library.byName[$0]?.contentItem }
-        case "Recent": source = prefs.recents.compactMap { library.byName[$0]?.contentItem }
+        case "Favorites": source = catalog.items(forPreferenceKeys: prefs.favorites)
+        case "Recent": source = catalog.items(forPreferenceKeys: prefs.recents)
         case "For you":
             let defaults = ["wave", "sparkles", "heart", "joy", "fire", "rocket", "+1", "tada", "eyes", "thinking", "sob", "laughing", "100", "pray", "clap", "muscle", "sunglasses", "heart_eyes", "blush", "wink", "upside_down_face", "melting_face", "coffee", "pizza", "sunny", "rainbow", "star", "white_check_mark", "brain", "seedling", "partying_face", "handshake", "grin", "smiling_face_with_three_hearts", "ok_hand", "v", "raised_hands", "cat", "dog", "butterfly", "ocean", "earth_americas", "balloon", "birthday", "musical_note", "bulb", "gem", "speech_balloon"]
             var seen = Set<String>()
-            source = (prefs.recents.prefix(16) + prefs.favorites + defaults).filter { seen.insert($0).inserted }.compactMap { library.byName[$0]?.contentItem }
+            source = catalog.items(forPreferenceKeys: (prefs.recents.prefix(16) + prefs.favorites + defaults).filter { seen.insert($0).inserted })
         case "All emoji": source = catalog.items
         default: source = catalog.items.filter { $0.category == category }
         }
@@ -268,19 +270,22 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
         let searchable = category == "For you" && !search.stringValue.isEmpty ? catalog.items : source
         results = ContentSearch.search(search.stringValue, in: searchable, aliases: prefs.aliases)
         sectionLabel.stringValue = search.stringValue.isEmpty ? category : "Search results"
-        countLabel.stringValue = "\(results.count) emoji"
+        countLabel.stringValue = "\(results.count) items"
         for (name, button) in sidebarButtons {
             button.layer?.backgroundColor = (name == category ? NSColor(white: 1, alpha: 0.12) : .clear).cgColor
             button.contentTintColor = name == category ? .white : .init(white: 0.7, alpha: 1)
         }
         toneButton.title = (library.byName["raised_hand"]?.rendered(tone: prefs.skinTone) ?? "✋") + "  ▾"
         grid.subviews.forEach { $0.removeFromSuperview() }; tiles = []
+        // Wider tiles make text art legible, even in mixed search results.
+        columns = results.contains { $0.kind == .kaomoji || $0.kind == .symbol } ? 4 : 8
+        let cellWidth = 520 / columns
         let rows = (results.count + columns - 1) / columns
         grid.frame = NSRect(x: 0, y: 0, width: 522, height: max(CGFloat(rows * 59), scroll.contentSize.height))
         for (index, item) in results.enumerated() {
             let tile = EmojiTile(item: item, rendered: rendered(item), image: image(item),
-                                 frame: NSRect(x: (index % columns) * 65, y: (index / columns) * 59, width: 62, height: 56))
-            tile.favorite = item.kind == .unicodeEmoji && prefs.favorites.contains(item.name)
+                                 frame: NSRect(x: (index % columns) * cellWidth, y: (index / columns) * 59, width: cellWidth - 3, height: 56))
+            tile.favorite = prefs.favorites.contains(item.preferenceKey)
             tile.onChoose = { [weak self] in self?.onChoose?(item) }
             tile.onHover = { [weak self] in self?.select(index, scrollTo: false) }
             tile.onFavorite = { [weak self] in self?.toggleFavorite(item); self?.refresh() }
@@ -305,15 +310,13 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
     }
     private func move(_ delta: Int) { select(min(max(0, selected + delta), results.count - 1), scrollTo: true) }
     private func chooseSelected() { if results.indices.contains(selected) { onChoose?(results[selected]) } }
-    /// Copies the selection and reports success only after an image clipboard write succeeds.
+    /// Copies the selection and records usage only after the clipboard accepts the payload.
     private func copySelected() {
         guard results.indices.contains(selected) else { return }
         let item = results[selected]
-        if let emoji = emoji(item) { Inserter.copy(emoji.rendered(tone: prefs.skinTone)); prefs.record(emoji) }
-        else if let text = item.textValue {
-            NSPasteboard.general.clearContents()
-            guard NSPasteboard.general.setString(text, forType: .string) else {
-                statusLabel.stringValue = "Copy failed. Try again."; NSSound.beep(); return
+        if let text = item.textValue {
+            guard Inserter.copy(emoji(item)?.rendered(tone: prefs.skinTone) ?? text) else {
+                statusLabel.stringValue = "Copy failed. Try again."; statusLabel.toolTip = nil; NSSound.beep(); return
             }
         } else {
             do { try MacOSImageInsertionAdapter(resolver: assetResolver).copy(item) }
@@ -324,17 +327,18 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
                 return
             }
         }
+        prefs.record(item)
         statusLabel.stringValue = "Copied. Paste anywhere."
         statusLabel.toolTip = nil
     }
-    /// Toggles the selected Unicode favorite and updates the visible collection or footer.
+    /// Toggles the selected favorite and updates the visible collection or footer.
     private func toggleSelectedFavorite() {
         guard results.indices.contains(selected) else { return }
         let item = results[selected]; toggleFavorite(item)
         if category == "Favorites" { refresh() }
-        else { tiles[selected].favorite = item.kind == .unicodeEmoji && prefs.favorites.contains(item.name); updateFooter() }
+        else { tiles[selected].favorite = prefs.favorites.contains(item.preferenceKey); updateFooter() }
     }
-    /// Shows the selected item and available actions, keeping favorites limited to Unicode.
+    /// Shows the selected item and available actions.
     private func updateFooter() {
         guard results.indices.contains(selected) else {
             nameLabel.stringValue = "Make yourself understood."; shortcodeLabel.stringValue = "⌃⌥Space opens Popmoji from any app"
@@ -342,9 +346,9 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
         }
         let item = results[selected]; largeEmoji.stringValue = item.kind == .unicodeEmoji ? rendered(item) : "●"
         nameLabel.stringValue = item.description.capitalized; shortcodeLabel.stringValue = item.kind == .unicodeEmoji ? ":\(item.name):" : (item.textValue ?? ":\(item.name):")
-        favoriteButton.isHidden = item.kind != .unicodeEmoji; favoriteButton.title = prefs.favorites.contains(item.name) ? "♥" : "♡"
-        statusLabel.stringValue = lastTrusted && targetName != nil ? "↵ insert  ·  ⌘C copy" : "↵ copy  ·  esc close"
-        statusLabel.toolTip = targetName.map { "Insert into \($0)" } ?? "Copy to clipboard"
+        favoriteButton.isHidden = false; favoriteButton.title = prefs.favorites.contains(item.preferenceKey) ? "♥" : "♡"
+        statusLabel.stringValue = item.textValue == nil ? "↵ paste  ·  ⌘C copy" : (lastTrusted && targetName != nil ? "↵ insert  ·  ⌘C copy" : "↵ copy  ·  esc close")
+        statusLabel.toolTip = item.textValue == nil ? "Copy image and attempt paste when permitted" : (targetName.map { "Insert into \($0)" } ?? "Copy to clipboard")
     }
     private func showTones() {
         let menu = NSMenu()
@@ -368,9 +372,9 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
     private func image(_ item: ContentItem) -> NSImage? {
         assetResolver.url(for: item).flatMap(NSImage.init(contentsOf:))
     }
-    /// Changes favorites only for items backed by the existing Unicode library.
+    /// Changes favorites using stable catalog identities.
     private func toggleFavorite(_ item: ContentItem) {
-        if let emoji = emoji(item) { prefs.toggleFavorite(emoji) }
+        prefs.toggleFavorite(item)
     }
     /// Offers alias editing for Unicode items and validates the alias before saving.
     private func editAlias(for item: ContentItem) {
