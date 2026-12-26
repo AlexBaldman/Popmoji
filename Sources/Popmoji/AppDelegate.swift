@@ -128,26 +128,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Routes a picker selection through Unicode insertion or image copy, surfacing failures after hiding the picker.
     private func chooseFromPicker(_ item: ContentItem) {
         picker.hide()
+        if item.kind != .unicodeEmoji, let text = item.textValue {
+            guard Accessibility.trusted, let targetApp else {
+                if Inserter.copy(text) { prefs.record(item) }
+                else { showTextCopyFailure() }
+                return
+            }
+            Inserter.insert(text, into: targetApp) { [weak self] success in
+                if success { self?.prefs.record(item) }
+                else { self?.showInsertionFailure() }
+            }
+            return
+        }
         if item.kind != .unicodeEmoji {
             let adapter = MacOSImageInsertionAdapter(resolver: BundledContentAssetResolver())
             guard let targetApp else {
-                do { try adapter.copy(item) }
+                do { try adapter.copy(item); prefs.record(item) }
                 catch { showImageCopyFailure(error) }
                 return
             }
             adapter.insert(item, into: targetApp) { [weak self] success in
-                if !success { self?.showImageCopyFailure() }
+                if success { self?.prefs.record(item) }
+                else { self?.showImageCopyFailure() }
             }
             return
         }
         guard let emoji = library.byName[item.name] else { return }
         let rendered = emoji.rendered(tone: prefs.skinTone)
-        guard Accessibility.trusted, let targetApp else { Inserter.copy(rendered); prefs.record(emoji); return }
+        guard Accessibility.trusted, let targetApp else {
+            if Inserter.copy(rendered) { prefs.record(emoji) }
+            else { showTextCopyFailure() }
+            return
+        }
         Inserter.insert(rendered, into: targetApp) { [weak self] success in
             if success { self?.prefs.record(emoji) }
             else { self?.showInsertionFailure() }
         }
     }
+    private func showTextCopyFailure() {
+        let alert = NSAlert(); alert.messageText = "The text couldn't be copied."
+        alert.informativeText = "The clipboard did not accept the text. Open Popmoji and try again."
+        alert.addButton(withTitle: "OK"); alert.runModal()
+    }
+
     /// Explains image-copy failures even when choosing an item has already hidden the picker.
     private func showImageCopyFailure(_ error: Error? = nil) {
         let alert = NSAlert(); alert.messageText = "The image couldn't be copied."

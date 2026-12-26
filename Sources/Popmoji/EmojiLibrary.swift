@@ -94,13 +94,17 @@ final class Preferences {
         excludedApps = defaults.stringArray(forKey: "excludedApps") ?? []
         insertions = defaults.integer(forKey: "insertions")
     }
-    func record(_ emoji: Emoji) {
-        recents = [emoji.name] + recents.filter { $0 != emoji.name }.prefix(39)
+    func record(_ emoji: Emoji) { record(emoji.contentItem) }
+    func record(_ item: ContentItem) {
+        let key = item.preferenceKey
+        recents = [key] + recents.filter { $0 != key }.prefix(39)
         insertions += 1
     }
-    func toggleFavorite(_ emoji: Emoji) {
-        if favorites.contains(emoji.name) { favorites.removeAll { $0 == emoji.name } }
-        else { favorites.append(emoji.name) }
+    func toggleFavorite(_ emoji: Emoji) { toggleFavorite(emoji.contentItem) }
+    func toggleFavorite(_ item: ContentItem) {
+        let key = item.preferenceKey
+        if favorites.contains(key) { favorites.removeAll { $0 == key } }
+        else { favorites.append(key) }
     }
     static func validAlias(_ text: String) -> Bool {
         !text.isEmpty && text.count <= 40 && text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "_+-".contains($0)) }

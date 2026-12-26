@@ -22,6 +22,9 @@ struct ContentItem: Codable, Equatable, Hashable, Identifiable {
     let altText: String
     let source: String
 
+    /// Keep existing Unicode preferences compatible; pack items use provider-qualified IDs.
+    var preferenceKey: String { kind == .unicodeEmoji ? name : id }
+
     /// Combines searchable metadata in lowercase for shared catalog matching.
     var searchableText: String {
         ([name, description, category] + aliases + tags)
@@ -102,6 +105,12 @@ struct ContentCatalog {
         items = loaded
     }
 
+    /// Resolves legacy Unicode names and stable pack IDs, preserving the saved order.
+    func items(forPreferenceKeys keys: [String]) -> [ContentItem] {
+        let byKey = Dictionary(items.map { ($0.preferenceKey, $0) }, uniquingKeysWith: { first, _ in first })
+        return keys.compactMap { byKey[$0] }
+    }
+
     /// Searches the loaded catalog using the shared content ranking rules.
     func search(_ text: String) -> [ContentItem] {
         ContentSearch.search(text, in: items)
@@ -170,7 +179,7 @@ struct ContentSearch {
         let words = query.split(separator: " ").map(String.init)
 
         return items.compactMap { item -> (ContentItem, Int)? in
-            let customAliases = aliases.filter { $0.value == item.name }.map(\.key)
+            let customAliases = item.kind == .unicodeEmoji ? aliases.filter { $0.value == item.name }.map(\.key) : []
             let names = ([item.name] + item.aliases + customAliases)
                 .map { $0.lowercased().replacingOccurrences(of: "_", with: " ") }
             let tags = item.tags.map { $0.lowercased() }
@@ -187,7 +196,9 @@ struct ContentSearch {
             return (item, score)
         }
         .sorted { lhs, rhs in
-            lhs.1 == rhs.1 ? lhs.0.name < rhs.0.name : lhs.1 > rhs.1
+            if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
+            if lhs.0.name != rhs.0.name { return lhs.0.name < rhs.0.name }
+            return lhs.0.id < rhs.0.id
         }
         .map(\.0)
     }

@@ -198,9 +198,10 @@ final class KeyboardMonitor {
 }
 
 enum Inserter {
-    static func copy(_ string: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(string, forType: .string)
+    @discardableResult
+    static func copy(_ string: String, to pasteboard: NSPasteboard = .general) -> Bool {
+        pasteboard.clearContents()
+        return pasteboard.setString(string, forType: .string)
     }
     static func insert(_ string: String, into app: NSRunningApplication, replacing suffix: String = "",
                        originalElement: AXUIElement? = nil, completion: @escaping (Bool) -> Void) {
@@ -284,7 +285,8 @@ struct MacOSImageInsertionAdapter: ContentInsertionAdapter {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
-                  !IsSecureEventInputEnabled() else { completion(true); return }
+                  !IsSecureEventInputEnabled(),
+                  !Accessibility.isSecure(Accessibility.focusedElement()) else { completion(true); return }
             let source = CGEventSource(stateID: .privateState)
             for down in [true, false] {
                 guard let event = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: down) else { continue }
