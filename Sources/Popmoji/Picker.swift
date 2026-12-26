@@ -66,9 +66,16 @@ final class EmojiTile: NSButton {
         if let image = previewImage {
             image.draw(in: bounds.insetBy(dx: 11, dy: 8), from: .zero, operation: .sourceOver, fraction: 1)
         } else {
-            let attributes: [NSAttributedString.Key: Any] = [.font: NSFont(name: "Apple Color Emoji", size: 29) ?? NSFont.systemFont(ofSize: 29)]
+            let font = item.kind == .unicodeEmoji ? (NSFont(name: "Apple Color Emoji", size: 29) ?? NSFont.systemFont(ofSize: 29)) : NSFont.systemFont(ofSize: 11)
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Palette.ink]
             let size = (rendered as NSString).size(withAttributes: attributes)
-            (rendered as NSString).draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2), withAttributes: attributes)
+            if item.kind == .unicodeEmoji {
+                (rendered as NSString).draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2), withAttributes: attributes)
+            } else {
+                let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .center; paragraph.lineBreakMode = .byTruncatingTail
+                var textAttributes = attributes; textAttributes[.paragraphStyle] = paragraph
+                (rendered as NSString).draw(in: bounds.insetBy(dx: 3, dy: 18), withAttributes: textAttributes)
+            }
         }
         if favorite {
             Palette.purple.setFill(); NSBezierPath(ovalIn: NSRect(x: bounds.maxX - 9, y: 5, width: 4, height: 4)).fill()
@@ -134,7 +141,8 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
     init(library: EmojiLibrary, preferences: Preferences) {
         self.library = library; prefs = preferences
         catalog = ContentCatalog(library: library, optionalProviders: [
-            BundledContentPackProvider(manifestName: "pickleball")
+            BundledContentPackProvider(manifestName: "pickleball"),
+            BundledContentPackProvider(manifestName: "keyboard-creatures")
         ])
         panel = PickerPanel(contentRect: NSRect(x: 0, y: 0, width: 740, height: 570),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -178,6 +186,7 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
         var choices = [("For you", "✦", "For you"), ("Favorites", "♡", "Favorites"), ("Recent", "◷", "Recent"), ("All emoji", "⊞", "All emoji")]
         let icons = ["Smileys & Emotion": "☺", "People & Body": "☝", "Animals & Nature": "❀", "Food & Drink": "♨", "Travel & Places": "✈", "Activities": "⚽", "Objects": "♬", "Symbols": "♥", "Flags": "⚑"]
         let shortNames = ["Smileys & Emotion": "Smileys", "People & Body": "People", "Animals & Nature": "Nature", "Food & Drink": "Food & drink", "Travel & Places": "Travel"]
+        choices.append(("Keyboard Creatures", "☺", "Text art"))
         choices += library.categories.map { ($0, icons[$0] ?? "•", shortNames[$0] ?? $0) }
         for (index, choice) in choices.enumerated() {
             let button = ActionButton("\(choice.1)   \(choice.2)", frame: NSRect(x: 10, y: 107 + index * 30, width: 145, height: 28)) { [weak self] in
@@ -301,7 +310,12 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
         guard results.indices.contains(selected) else { return }
         let item = results[selected]
         if let emoji = emoji(item) { Inserter.copy(emoji.rendered(tone: prefs.skinTone)); prefs.record(emoji) }
-        else {
+        else if let text = item.textValue {
+            NSPasteboard.general.clearContents()
+            guard NSPasteboard.general.setString(text, forType: .string) else {
+                statusLabel.stringValue = "Copy failed. Try again."; NSSound.beep(); return
+            }
+        } else {
             do { try MacOSImageInsertionAdapter(resolver: assetResolver).copy(item) }
             catch {
                 statusLabel.stringValue = "Copy failed. Try again."
@@ -327,7 +341,7 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
             largeEmoji.stringValue = "✦"; favoriteButton.isHidden = true; return
         }
         let item = results[selected]; largeEmoji.stringValue = item.kind == .unicodeEmoji ? rendered(item) : "●"
-        nameLabel.stringValue = item.description.capitalized; shortcodeLabel.stringValue = ":\(item.name):"
+        nameLabel.stringValue = item.description.capitalized; shortcodeLabel.stringValue = item.kind == .unicodeEmoji ? ":\(item.name):" : (item.textValue ?? ":\(item.name):")
         favoriteButton.isHidden = item.kind != .unicodeEmoji; favoriteButton.title = prefs.favorites.contains(item.name) ? "♥" : "♡"
         statusLabel.stringValue = lastTrusted && targetName != nil ? "↵ insert  ·  ⌘C copy" : "↵ copy  ·  esc close"
         statusLabel.toolTip = targetName.map { "Insert into \($0)" } ?? "Copy to clipboard"
@@ -343,7 +357,7 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
     @objc private func setTone(_ sender: NSMenuItem) { prefs.skinTone = sender.tag; refresh() }
     /// Returns the preferred skin-tone rendering for Unicode items, or an empty image placeholder.
     private func rendered(_ item: ContentItem) -> String {
-        emoji(item)?.rendered(tone: prefs.skinTone) ?? ""
+        emoji(item)?.rendered(tone: prefs.skinTone) ?? item.textValue ?? ""
     }
     /// Looks up the original Unicode entry without treating custom content as text.
     private func emoji(_ item: ContentItem) -> Emoji? {
