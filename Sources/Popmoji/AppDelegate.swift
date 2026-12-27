@@ -1,5 +1,6 @@
 import AppKit
 import ServiceManagement
+import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let library = EmojiLibrary()
@@ -7,7 +8,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let monitor = KeyboardMonitor()
     let hotKey = GlobalHotKey()
     let inline = InlineController()
-    lazy var picker = PickerController(library: library, preferences: prefs)
+    let localPacks = LocalContentPackStore()
+    lazy var picker = PickerController(library: library, preferences: prefs, localPacks: localPacks)
+    private var importingPack = false
     private var statusItem: NSStatusItem!
     private var statusMenu: NSMenu!
     private var targetApp: NSRunningApplication?
@@ -98,6 +101,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.representedObject = id
         }
         menu.addItem(.separator())
+        let importItem = addMenuItem(importingPack ? "Importing Image Pack…" : "Import Image Pack…", action: #selector(importImagePack), to: menu)
+        importItem.isEnabled = !importingPack
         addMenuItem("Preferences…", action: #selector(showPreferences), to: menu)
         if !Accessibility.trusted { addMenuItem("Enable Accessibility…", action: #selector(enableAccessibility), to: menu) }
         menu.addItem(.separator())
@@ -108,6 +113,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @discardableResult private func addMenuItem(_ title: String, action: Selector, to menu: NSMenu) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; menu.addItem(item); return item
     }
+    @objc private func importImagePack() {
+        guard !importingPack else { return }
+        importingPack = true
+        picker.hide(); monitor.reset()
+        NSApp.activate(ignoringOtherApps: true)
+
+        let panel = NSOpenPanel()
+        panel.title = "Choose images for a pack"
+        panel.message = "Choose up to 40 static PNG or JPEG images you have permission to use."
+        panel.allowedContentTypes = [.png, .jpeg]
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK else { importingPack = false; return }
+        let urls = panel.urls
+        let prompt = NSAlert()
+        prompt.messageText = "Name your image pack"
+        prompt.informativeText = "Images are stored locally as optimized PNGs. Originals stay unchanged."
+        prompt.addButton(withTitle: "Import"); prompt.addButton(withTitle: "Cancel")
+        let name = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        name.placeholderString = "e.g. My reactions"
+        prompt.accessoryView = name
+        prompt.window.initialFirstResponder = name
+        guard prompt.runModal() == .alertFirstButtonReturn else { importingPack = false; return }
+
+        let packName = name.stringValue
+        let store = localPacks
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try store.importImages(urls, name: packName) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.importingPack = false
+                switch result {
+                case .success(let pack):
+                    self.targetApp = nil
+                    let alert = NSAlert()
+                    alert.messageText = "Imported \(pack.items.count) images"
+                    alert.informativeText = "\(pack.name) is available in My packs."
+                    alert.addButton(withTitle: "OK")
+                    alert.runModal()
+                    self.picker.show(targetName: nil, startingCategory: "My packs")
+                case .failure(let error):
+                    let alert = NSAlert()
+                    alert.messageText = "Couldn't import the pack"
+                    alert.informativeText = error.localizedDescription
+                    alert.addButton(withTitle: "OK"); alert.runModal()
+                }
+            }
+        }
+    }
+
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func openPickerMenu() { showPicker() }
     @objc private func toggleAutocomplete() { prefs.autocomplete.toggle(); monitor.reset() }
@@ -141,7 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         if item.kind != .unicodeEmoji {
-            let adapter = MacOSImageInsertionAdapter(resolver: BundledContentAssetResolver())
+            let adapter = MacOSImageInsertionAdapter(resolver: CompositeContentAssetResolver(local: localPacks))
             guard let targetApp else {
                 do { try adapter.copy(item); prefs.record(item) }
                 catch { showImageCopyFailure(error) }

@@ -242,7 +242,7 @@ enum Inserter {
 }
 
 struct MacOSImageInsertionAdapter: ContentInsertionAdapter {
-    let resolver: BundledContentAssetResolver
+    let resolver: any ContentAssetResolver
 
     var identifier: String { "macos-pasteboard-image" }
     var supportedModes: Set<InsertionMode> { [.richImage, .clipboard] }
