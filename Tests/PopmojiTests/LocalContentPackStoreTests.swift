@@ -95,4 +95,75 @@ final class LocalContentPackStoreTests: XCTestCase {
             XCTAssertEqual(try store.loadItems(), healthy.items)
         }
     }
+    func testRenamePreservesIDsAndAssetBytes() throws {
+        try withStore { store, sandbox in
+            let input = sandbox.appendingPathComponent("duck.png")
+            try image(at: input)
+            let before = try store.importImages([input], name: "Old name")
+            let first = try XCTUnwrap(before.items.first)
+            let asset = try XCTUnwrap(store.url(for: first))
+            let bytes = try Data(contentsOf: asset)
+            let after = try store.renamePack(before.id, to: " New name ")
+            XCTAssertEqual(after.id, before.id)
+            XCTAssertEqual(after.items.map(\.id), before.items.map(\.id))
+            XCTAssertEqual(after.items.first?.preferenceKey, first.preferenceKey)
+            XCTAssertEqual(try Data(contentsOf: asset), bytes)
+            XCTAssertEqual(try store.listPacks(), [after])
+            XCTAssertEqual(ContentSearch.search("new name", in: try store.loadItems()), after.items)
+            XCTAssertTrue(ContentSearch.search("old name", in: try store.loadItems()).isEmpty)
+            XCTAssertThrowsError(try store.renamePack(before.id, to: " "))
+            XCTAssertEqual(try store.listPacks(), [after])
+        }
+    }
+
+    func testPortableExportAndRestorePreserveIdentityAndRejectDuplicates() throws {
+        try withStore { store, sandbox in
+            let input = sandbox.appendingPathComponent("duck.png")
+            try image(at: input)
+            let original = try store.importImages([input], name: "My reactions")
+            let backup = try store.exportPack(original.id, to: sandbox)
+            XCTAssertThrowsError(try store.exportPack(original.id, to: sandbox))
+            XCTAssertThrowsError(try store.restorePack(from: backup))
+            let otherStore = LocalContentPackStore(root: sandbox.appendingPathComponent("restored"))
+            let restored = try otherStore.restorePack(from: backup)
+            XCTAssertEqual(restored, original)
+            XCTAssertEqual(try otherStore.loadItems(), original.items)
+            XCTAssertThrowsError(try otherStore.restorePack(from: backup))
+            XCTAssertEqual(try otherStore.loadItems(), original.items)
+        }
+    }
+
+    func testBrokenBackupRollsBackRestore() throws {
+        try withStore { store, sandbox in
+            let input = sandbox.appendingPathComponent("duck.png")
+            try image(at: input)
+            let pack = try store.importImages([input, input], name: "Backup")
+            let backup = try store.exportPack(pack.id, to: sandbox)
+            let missing = try XCTUnwrap(pack.items.last?.assetPath)
+            try FileManager.default.removeItem(at: backup.appendingPathComponent(missing))
+            let other = LocalContentPackStore(root: sandbox.appendingPathComponent("restored"))
+            XCTAssertThrowsError(try other.restorePack(from: backup))
+            XCTAssertEqual(try other.loadItems(), [])
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: other.root.path), [])
+        }
+    }
+
+    func testTrashTargetsOnlyValidatedPackAndCanBeRestored() throws {
+        try withStore { store, sandbox in
+            let input = sandbox.appendingPathComponent("duck.png")
+            try image(at: input)
+            let first = try store.importImages([input], name: "First")
+            let second = try store.importImages([input], name: "Second")
+            let backup = try store.exportPack(first.id, to: sandbox)
+            let fakeTrash = sandbox.appendingPathComponent("trash")
+            XCTAssertThrowsError(try store.trashPack("../outside") { _ in XCTFail("Unexpected deletion") })
+            try store.trashPack(first.id) { folder in
+                XCTAssertEqual(folder, store.root.appendingPathComponent(first.id, isDirectory: true))
+                try FileManager.default.moveItem(at: folder, to: fakeTrash)
+            }
+            XCTAssertEqual(try store.loadItems(), second.items)
+            XCTAssertEqual(try store.restorePack(from: backup), first)
+            XCTAssertEqual(Set(try store.loadItems().map(\.id)), Set((first.items + second.items).map(\.id)))
+        }
+    }
 }

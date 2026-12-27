@@ -103,6 +103,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         let importItem = addMenuItem(importingPack ? "Importing Image Pack…" : "Import Image Pack…", action: #selector(importImagePack), to: menu)
         importItem.isEnabled = !importingPack
+        addMenuItem("Manage Packs…", action: #selector(managePacks), to: menu).isEnabled = !importingPack
+        addMenuItem("Restore Pack Folder…", action: #selector(restorePackFolder), to: menu).isEnabled = !importingPack
         addMenuItem("Preferences…", action: #selector(showPreferences), to: menu)
         if !Accessibility.trusted { addMenuItem("Enable Accessibility…", action: #selector(enableAccessibility), to: menu) }
         menu.addItem(.separator())
@@ -159,6 +161,108 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     alert.messageText = "Couldn't import the pack"
                     alert.informativeText = error.localizedDescription
                     alert.addButton(withTitle: "OK"); alert.runModal()
+                }
+            }
+        }
+    }
+
+    private func packMessage(_ title: String, detail: String) {
+        let alert = NSAlert()
+        alert.messageText = title; alert.informativeText = detail
+        alert.addButton(withTitle: "OK"); alert.runModal()
+    }
+
+    private func choosePackFolder(title: String, message: String) -> URL? {
+        let panel = NSOpenPanel()
+        panel.title = title; panel.message = message
+        panel.canChooseDirectories = true; panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = true
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    @objc private func managePacks() {
+        guard !importingPack else { return }
+        importingPack = true
+        defer { importingPack = false }
+        picker.hide(); monitor.reset()
+        NSApp.activate(ignoringOtherApps: true)
+
+        do {
+            let packs = try localPacks.listPacks()
+            guard !packs.isEmpty else {
+                packMessage("No local packs yet", detail: "Choose Import Image Pack… to create one.")
+                return
+            }
+            let alert = NSAlert()
+            alert.messageText = "Manage local packs"
+            alert.informativeText = "Select a pack. Rename keeps favorites and recents; export creates a portable folder."
+            let selection = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 28), pullsDown: false)
+            for pack in packs {
+                selection.addItem(withTitle: "\(pack.name) (\(pack.items.count)) · \(pack.id.suffix(8))")
+            }
+            alert.accessoryView = selection
+            alert.addButton(withTitle: "Rename…")
+            alert.addButton(withTitle: "Export…")
+            alert.addButton(withTitle: "Move to Trash…")
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            let response = alert.runModal()
+            guard packs.indices.contains(selection.indexOfSelectedItem) else { return }
+            let pack = packs[selection.indexOfSelectedItem]
+            switch response {
+            case .alertFirstButtonReturn:
+                let rename = NSAlert()
+                rename.messageText = "Rename \(pack.name)"
+                let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+                field.stringValue = pack.name; rename.accessoryView = field
+                rename.addButton(withTitle: "Save"); rename.addButton(withTitle: "Cancel")
+                rename.window.initialFirstResponder = field
+                guard rename.runModal() == .alertFirstButtonReturn else { return }
+                try localPacks.renamePack(pack.id, to: field.stringValue)
+                picker.reloadCatalog()
+            case .alertSecondButtonReturn:
+                guard let parent = choosePackFolder(title: "Export \(pack.name)", message: "Select a destination folder. Existing files will not be replaced.") else { return }
+                let exported = try localPacks.exportPack(pack.id, to: parent)
+                packMessage("Pack exported", detail: "A portable folder was created at:\n\(exported.path)")
+                NSWorkspace.shared.activateFileViewerSelecting([exported])
+            case .alertThirdButtonReturn:
+                let confirm = NSAlert()
+                confirm.alertStyle = .warning
+                confirm.messageText = "Move \(pack.name) to Trash?"
+                confirm.informativeText = "This removes \(pack.items.count) imported copies from the library. Original images are untouched. Restore the folder from Trash or import an exported backup to recover favorites."
+                confirm.addButton(withTitle: "Cancel")
+                confirm.addButton(withTitle: "Move to Trash")
+                guard confirm.runModal() == .alertSecondButtonReturn else { return }
+                try localPacks.trashPack(pack.id)
+                picker.reloadCatalog()
+            default: return
+            }
+        } catch {
+            packMessage("Couldn't manage the pack", detail: error.localizedDescription)
+        }
+    }
+
+    @objc private func restorePackFolder() {
+        guard !importingPack else { return }
+        importingPack = true
+        picker.hide(); monitor.reset()
+        NSApp.activate(ignoringOtherApps: true)
+        guard let folder = choosePackFolder(title: "Restore a pack folder",
+            message: "Select an exported .popmojipack folder you have permission to use. Existing packs will not be replaced.")
+        else { importingPack = false; return }
+        let store = localPacks
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try store.restorePack(from: folder) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.importingPack = false
+                switch result {
+                case .success(let pack):
+                    self.targetApp = nil
+                    self.packMessage("Pack restored", detail: "\(pack.name) is available in My packs.")
+                    self.picker.show(targetName: nil, startingCategory: "My packs")
+                case .failure(let error):
+                    self.packMessage("Couldn't restore the pack", detail: error.localizedDescription)
                 }
             }
         }
