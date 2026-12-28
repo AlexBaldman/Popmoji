@@ -166,4 +166,43 @@ final class LocalContentPackStoreTests: XCTestCase {
             XCTAssertEqual(Set(try store.loadItems().map(\.id)), Set((first.items + second.items).map(\.id)))
         }
     }
+    /// Exercise the exact shape of the generated project packs: external manifest and square alpha PNG.
+    func testRestoreExternalTransparentAtlasPack() throws {
+        try withStore { store, sandbox in
+            let folder = sandbox.appendingPathComponent("external.popmojipack", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let packID = "local-" + UUID().uuidString.lowercased()
+            let token = UUID().uuidString.lowercased()
+            let assetName = token + ".png"
+            let context = try XCTUnwrap(CGContext(data: nil, width: 384, height: 384,
+                bitsPerComponent: 8, bytesPerRow: 384 * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.clear(CGRect(x: 0, y: 0, width: 384, height: 384))
+            context.setFillColor(red: 1, green: 0.2, blue: 0.5, alpha: 1)
+            context.fill(CGRect(x: 96, y: 96, width: 192, height: 192))
+            let pixels = try XCTUnwrap(context.makeImage())
+            let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(
+                folder.appendingPathComponent(assetName) as CFURL, "public.png" as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, pixels, nil)
+            XCTAssertTrue(CGImageDestinationFinalize(dest))
+
+            let item = ContentItem(id: packID + ":" + token, kind: .customEmoji, name: "atlas_test",
+                description: "Atlas test reaction", category: "Atlas test", aliases: ["atlas_reaction"],
+                tags: ["Atlas test"], textValue: nil, assetPath: assetName, altText: "Atlas test reaction", source: packID)
+            let manifest = ContentPackManifest(id: packID, name: "Atlas test", version: 1, items: [item])
+            try JSONEncoder().encode(manifest).write(to: folder.appendingPathComponent("manifest.json"))
+
+            XCTAssertEqual(try store.restorePack(from: folder), manifest)
+            XCTAssertEqual(try store.loadItems(), [item])
+            XCTAssertEqual(ContentSearch.search("atlas_reaction", in: try store.loadItems()), [item])
+            let restoredURL = try XCTUnwrap(store.url(for: item))
+            let representation = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: restoredURL)))
+            XCTAssertEqual(representation.pixelsWide, 384)
+            XCTAssertEqual(representation.pixelsHigh, 384)
+            let corner = try XCTUnwrap(representation.colorAt(x: 0, y: 0))
+            let center = try XCTUnwrap(representation.colorAt(x: 192, y: 192))
+            XCTAssertEqual(corner.alphaComponent, 0, accuracy: 0.01)
+            XCTAssertEqual(center.alphaComponent, 1, accuracy: 0.01)
+        }
+    }
 }

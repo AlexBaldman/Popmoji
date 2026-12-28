@@ -362,9 +362,12 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
             largeEmoji.stringValue = "✦"; favoriteButton.isHidden = true; return
         }
         let item = results[selected]; largeEmoji.stringValue = item.kind == .unicodeEmoji ? rendered(item) : "●"
-        nameLabel.stringValue = item.description.capitalized; shortcodeLabel.stringValue = item.kind == .unicodeEmoji ? ":\(item.name):" : (item.textValue ?? ":\(item.name):")
+        nameLabel.stringValue = item.description.capitalized
+        if item.kind == .unicodeEmoji { shortcodeLabel.stringValue = ":\(item.name):" }
+        else if let text = item.textValue { shortcodeLabel.stringValue = text }
+        else { shortcodeLabel.stringValue = "Search: \(item.name)" }
         favoriteButton.isHidden = false; favoriteButton.title = prefs.favorites.contains(item.preferenceKey) ? "♥" : "♡"
-        statusLabel.stringValue = item.textValue == nil ? "↵ paste  ·  ⌘C copy" : (lastTrusted && targetName != nil ? "↵ insert  ·  ⌘C copy" : "↵ copy  ·  esc close")
+        statusLabel.stringValue = lastTrusted && targetName != nil ? (item.textValue == nil ? "↵ paste  ·  ⌘C copy" : "↵ insert  ·  ⌘C copy") : "↵ copy  ·  esc close"
         statusLabel.toolTip = item.textValue == nil ? "Copy image and attempt paste when permitted" : (targetName.map { "Insert into \($0)" } ?? "Copy to clipboard")
     }
     private func showTones() {
