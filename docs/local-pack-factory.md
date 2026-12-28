@@ -8,14 +8,17 @@
 4. Favorite with Command-D, copy with Command-C, or select with Return. Images use the existing clipboard/paste adapter; app-specific paste acceptance must be checked manually.
 5. Use **Manage Packs…** in the menu bar to rename, export, or move an entire pack to the system Trash. Rename retains all IDs. Export creates a portable `.popmojipack` directory in a selected destination; it never replaces an existing folder.
 6. Use **Restore Pack Folder…** and select that directory to restore the same pack identity. The importer revalidates and normalizes each file, refuses duplicate pack IDs, and publishes the complete batch atomically. Saved favorites and recents are retained when moving a pack to Trash so they reappear after restoration.
+7. Right-click a local image in the picker and choose **Edit Reaction…**. Change the search name, display description, accessibility text, search aliases and tags. Enter one alias or tag per line; the pack name stays searchable. Save to return to the selected reaction in **My packs**, or cancel without changing anything.
+
+Reaction editing is local-only and writes just the manifest atomically. It preserves the item ID, asset bytes, category, source, item order, saved favorites and recents. The name is limited to 120 characters, description and accessibility text to 300, and each custom list to 32 terms of up to 80 characters. Empty required fields and control characters are rejected, duplicate terms are consolidated case-insensitively, and a stale editor cannot overwrite a changed item. Aliases affect picker search only; inline shortcode insertion still applies only to Unicode.
 
 The importer creates optimized, metadata-free PNG copies (long edge at most 512 px). It preserves originals and stores packs under ~/Library/Application Support/Popmoji/LocalPacks. It does not upload anything or contact Discord. Each pack and image gets a stable UUID-backed identity. These IDs keep saved favorites and recents working after a relaunch. A failed batch leaves no partially published pack; hidden staging folders are ignored at launch.
 
-Preview limits: 40 images per pack, 200 usable local images overall, at most 20 MB and 8192 px per source dimension. Static PNG and JPEG only; animated formats, arbitrary third-party manifests, archive/ZIP sharing, individual item editing/reordering, automatic tagging, custom inline aliases and Discord account integration are deferred. No Nitro entitlement is provided.
+Preview limits: 40 images per pack, 200 usable local images overall, at most 20 MB and 8192 px per source dimension. Static PNG and JPEG only; animated formats, arbitrary third-party manifests, archive/ZIP sharing, individual item reordering, automatic tagging, custom inline aliases and Discord account integration are deferred. No Nitro entitlement is provided.
 
 ## Mac acceptance
 
-- From the local-pack-factory branch run: swift test
+- From the pack item editor branch run: `swift test`
 - Run scripts/build.sh using the repository README instructions; launch the built app.
 - Import a transparent square PNG and a wide JPEG. Check aspect ratio, transparency and search by both filename and pack name.
 - Import a second pack that has an image with the same filename; favorite both independently, copy both, and relaunch.
@@ -25,10 +28,11 @@ Preview limits: 40 images per pack, 200 usable local images overall, at most 20 
 - Rename a pack and confirm its images, saved favorites and search results reflect the new name.
 - Export outside Application Support, attempt a duplicate export and restore while the original still exists (both should refuse overwrite).
 - Move a test pack to Trash only after confirmation, then restore its exported folder. Check favorite identity, and verify a broken exported folder fails without affecting healthy packs.
+- Favorite a local reaction, edit its details, and verify that search by a new alias finds it, the accessibility label is updated, and the favorite still appears. Verify the image remains unchanged. Cancel an edit and confirm no changes. Attempt an invalid edit, correct it, and save; export and restore the pack and verify its metadata survives.
 - Complete docs/production-pack-acceptance.md and verify the macOS Actions workflow before merging.
 
 ## Codex handoff
 
-The branch is stacked on feat/keyboard-creatures (PR #3), itself stacked on feat/custom-content-foundation (PR #1). Validate from the tip of this branch, then merge in dependency order after each gate is satisfied. The planning PR is independent.
+The pack item editor branch is stacked on local Pack Factory (PR #4), which is stacked on keyboard creatures (PR #3) and custom-content foundation (PR #1). Validate from the tip of this branch, then merge in dependency order after each gate is satisfied. The planning PR is independent.
 
-For the next iteration, add per-item editing, ordering, aliases, and a visual pack browser. Keep the storage contract and item identities independent of any particular service. Animated GIF support requires preserving original animation bytes through a separate insertion strategy and testing host behavior; converting frames to a PNG is not animated support.
+For the next iteration, add per-item ordering and a visual pack browser. Keep the storage contract and item identities independent of any particular service. Animated GIF support requires preserving original animation bytes through a separate insertion strategy and testing host behavior; converting frames to a PNG is not animated support.

@@ -205,4 +205,74 @@ final class LocalContentPackStoreTests: XCTestCase {
             XCTAssertEqual(center.alphaComponent, 1, accuracy: 0.01)
         }
     }
+
+    func testEditReactionPreservesIdentitySearchAssetAndExport() throws {
+        try withStore { store, sandbox in
+            let input = sandbox.appendingPathComponent("old reaction.png")
+            try image(at: input)
+            let pack = try store.importImages([input, input], name: "Court reactions")
+            let original = try XCTUnwrap(pack.items.first)
+            let asset = try XCTUnwrap(store.url(for: original))
+            let originalBytes = try Data(contentsOf: asset)
+            let metadata = LocalPackItemMetadata(name: "  massive_win  ", description: "Victory reaction",
+                aliases: ["victory", " VICTORY ", "game point"], tags: ["sports", "SPORTS", "court reactions"],
+                altText: "A cheering player")
+            let edited = try store.updateItem(original, metadata: metadata)
+
+            XCTAssertEqual(edited.id, original.id)
+            XCTAssertEqual(edited.preferenceKey, original.preferenceKey)
+            XCTAssertEqual(edited.assetPath, original.assetPath)
+            XCTAssertEqual(edited.source, original.source)
+            XCTAssertEqual(edited.kind, original.kind)
+            XCTAssertEqual(edited.category, original.category)
+            XCTAssertEqual(edited.name, "massive_win")
+            XCTAssertEqual(edited.description, "Victory reaction")
+            XCTAssertEqual(edited.aliases, ["victory", "game point"])
+            XCTAssertEqual(edited.tags, ["sports", "Court reactions"])
+            XCTAssertEqual(edited.altText, "A cheering player")
+            XCTAssertEqual(try Data(contentsOf: asset), originalBytes)
+
+            let reopened = LocalContentPackStore(root: store.root)
+            XCTAssertEqual(try reopened.loadItems(), [edited, pack.items[1]])
+            XCTAssertEqual(ContentSearch.search("game point", in: try reopened.loadItems()), [edited])
+            XCTAssertEqual(ContentSearch.search("sports", in: try reopened.loadItems()), [edited])
+            XCTAssertEqual(try reopened.listPacks().first?.items.map(\.id), pack.items.map(\.id))
+            let backup = try reopened.exportPack(pack.id, to: sandbox)
+            let restoredStore = LocalContentPackStore(root: sandbox.appendingPathComponent("restored"))
+            let restored = try restoredStore.restorePack(from: backup)
+            XCTAssertEqual(restored.items, [edited, pack.items[1]])
+        }
+    }
+
+    func testInvalidAndStaleItemEditsLeaveManifestUnchanged() throws {
+        try withStore { store, sandbox in
+            let input = sandbox.appendingPathComponent("reaction.png")
+            try image(at: input)
+            let pack = try store.importImages([input], name: "Reactions")
+            let item = try XCTUnwrap(pack.items.first)
+            let manifestURL = store.root.appendingPathComponent(pack.id).appendingPathComponent("manifest.json")
+            let before = try Data(contentsOf: manifestURL)
+            let invalid = [
+                LocalPackItemMetadata(name: " ", description: "Good", aliases: [], tags: [], altText: "Good"),
+                LocalPackItemMetadata(name: "Good", description: String(repeating: "x", count: 301), aliases: [], tags: [], altText: "Good"),
+                LocalPackItemMetadata(name: "Good", description: "Good", aliases: Array(repeating: "alias", count: 33), tags: [], altText: "Good"),
+                LocalPackItemMetadata(name: "Good", description: "Good", aliases: [String(repeating: "x", count: 81)], tags: [], altText: "Good"),
+                LocalPackItemMetadata(name: "Good", description: "Good", aliases: [], tags: ["bad\nvalue"], altText: "Good"),
+                LocalPackItemMetadata(name: "Good", description: "Good", aliases: [], tags: [], altText: "\u{0000}bad")
+            ]
+            for metadata in invalid {
+                XCTAssertThrowsError(try store.updateItem(item, metadata: metadata))
+                XCTAssertEqual(try Data(contentsOf: manifestURL), before)
+            }
+
+            let valid = LocalPackItemMetadata(name: "New reaction", description: "New description",
+                aliases: [], tags: [], altText: "New description")
+            let edited = try store.updateItem(item, metadata: valid)
+            XCTAssertEqual(edited.tags, ["Reactions"])
+            let after = try Data(contentsOf: manifestURL)
+            XCTAssertThrowsError(try store.updateItem(item, metadata: valid)) // stale snapshot
+            XCTAssertEqual(try Data(contentsOf: manifestURL), after)
+            XCTAssertEqual(try store.loadItems(), [edited])
+        }
+    }
 }

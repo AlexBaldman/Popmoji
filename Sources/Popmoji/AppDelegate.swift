@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !others.isEmpty { NSApp.terminate(nil); return }
         setupMenu()
         picker.onChoose = { [weak self] in self?.chooseFromPicker($0) }
+        picker.onEditLocalItem = { [weak self] in self?.editLocalItem($0) }
         picker.onSettings = { [weak self] in self?.showPreferences() }
         picker.onClose = { [weak self] in self?.monitor.reset() }
         inline.onChoose = { [weak self] item in self?.commitInline(item: item) }
@@ -172,6 +173,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.addButton(withTitle: "OK"); alert.runModal()
     }
 
+    /// Edits the selected local reaction; the asset is never modified by this dialog.
+    private func editLocalItem(_ item: ContentItem) {
+        guard LocalContentPackStore.isLocal(item), !importingPack else { NSSound.beep(); return }
+        importingPack = true
+        picker.hide(); monitor.reset()
+        NSApp.activate(ignoringOtherApps: true)
+        defer {
+            importingPack = false
+            targetApp = nil
+            picker.show(targetName: nil, startingCategory: "My packs", selectedItemID: item.id)
+        }
+
+        let alert = NSAlert()
+        alert.messageText = "Edit reaction"
+        alert.informativeText = "\(item.category) · Changes affect search and display only. Aliases are for picker search, not inline shortcuts."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        let form = FlippedView(frame: NSRect(x: 0, y: 0, width: 380, height: 350))
+        func fieldLabel(_ title: String, y: CGFloat) {
+            let label = NSTextField(labelWithString: title)
+            label.frame = NSRect(x: 0, y: y, width: 380, height: 16)
+            label.font = .systemFont(ofSize: 11, weight: .medium)
+            form.addSubview(label)
+        }
+        func field(_ title: String, value: String, y: CGFloat) -> NSTextField {
+            fieldLabel(title, y: y)
+            let field = NSTextField(frame: NSRect(x: 0, y: y + 18, width: 380, height: 24))
+            field.stringValue = value
+            field.setAccessibilityLabel(title)
+            form.addSubview(field)
+            return field
+        }
+        func listField(_ title: String, values: [String], y: CGFloat) -> NSTextView {
+            fieldLabel(title, y: y)
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: y + 18, width: 380, height: 64))
+            scroll.hasVerticalScroller = true
+            scroll.borderType = .bezelBorder
+            let view = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+            view.font = .systemFont(ofSize: 12)
+            view.isRichText = false
+            view.isAutomaticQuoteSubstitutionEnabled = false
+            view.isVerticallyResizable = true
+            view.isHorizontallyResizable = false
+            view.autoresizingMask = [.width]
+            view.textContainer?.widthTracksTextView = true
+            view.string = values.joined(separator: "\n")
+            view.setAccessibilityLabel(title)
+            scroll.documentView = view
+            form.addSubview(scroll)
+            return view
+        }
+        func terms(_ view: NSTextView) -> [String] {
+            view.string.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+
+        let name = field("Search name (up to 120 characters)", value: item.name, y: 0)
+        let description = field("Display description (up to 300 characters)", value: item.description, y: 48)
+        let altText = field("Accessibility text (up to 300 characters)", value: item.altText, y: 96)
+        let aliases = listField("Search aliases — one per line (up to 32, 80 characters each)", values: item.aliases, y: 144)
+        let tags = listField("Tags — one per line (up to 32, 80 characters each)",
+            values: item.tags.filter { $0.lowercased() != item.category.lowercased() }, y: 234)
+        alert.accessoryView = form
+        alert.window.initialFirstResponder = name
+        while alert.runModal() == .alertFirstButtonReturn {
+            let metadata = LocalPackItemMetadata(name: name.stringValue, description: description.stringValue,
+                aliases: terms(aliases), tags: terms(tags), altText: altText.stringValue)
+            do {
+                try localPacks.updateItem(item, metadata: metadata)
+                return
+            } catch LocalPackError.invalidItemMetadata(let field) {
+                packMessage("Check \(field)", detail: "Use the limits shown in the editor. Names, description and accessibility text cannot be empty.")
+            } catch {
+                packMessage("Couldn't save the reaction", detail: error.localizedDescription)
+                return
+            }
+        }
+    }
+
     private func choosePackFolder(title: String, message: String) -> URL? {
         let panel = NSOpenPanel()
         panel.title = title; panel.message = message
@@ -280,6 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     private func togglePicker() { if picker.panel.isVisible { picker.hide() } else { showPicker() } }
     private func showPicker() {
+        guard !importingPack else { return }
         monitor.reset()
         let frontmost = NSWorkspace.shared.frontmostApplication
         targetApp = frontmost?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : frontmost

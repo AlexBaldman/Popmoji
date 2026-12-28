@@ -46,16 +46,21 @@ final class EmojiTile: NSButton {
     var onHover: (() -> Void)?
     var onFavorite: (() -> Void)?
     var onAlias: (() -> Void)?
+    var onEditLocalItem: (() -> Void)?
     /// Creates an accessible tile with either a Unicode rendering or a custom image preview.
     init(item: ContentItem, rendered: String, image: NSImage?, frame: NSRect) {
         self.item = item; self.rendered = rendered; self.previewImage = image
         super.init(frame: frame)
         isBordered = false; title = ""; target = self; action = #selector(choose)
-        toolTip = "\(item.description)  :\(item.name):"
+        let local = LocalContentPackStore.isLocal(item)
+        toolTip = local ? "\(item.description) · Search: \(item.name)" : "\(item.description)  :\(item.name):"
         setAccessibilityLabel(item.altText)
-        setAccessibilityHelp(item.kind == .unicodeEmoji
-            ? "Insert :\(item.name):. Right-click for favorites and custom aliases."
-            : "Insert :\(item.name):. Right-click for favorites.")
+        if local { setAccessibilityHelp("Copy or paste the reaction. Right-click to edit details or favorites.") }
+        else {
+            setAccessibilityHelp(item.kind == .unicodeEmoji
+                ? "Insert :\(item.name):. Right-click for favorites and custom aliases."
+                : "Insert :\(item.name):. Right-click for favorites.")
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
     /// Draws the selection background, content preview, and optional favorite indicator.
@@ -96,12 +101,16 @@ final class EmojiTile: NSButton {
         if item.kind == .unicodeEmoji {
             let aliasItem = NSMenuItem(title: "Set Custom Alias…", action: #selector(addAlias), keyEquivalent: "")
             aliasItem.target = self; menu.addItem(aliasItem)
+        } else if LocalContentPackStore.isLocal(item), onEditLocalItem != nil {
+            let editItem = NSMenuItem(title: "Edit Reaction…", action: #selector(editLocalItem), keyEquivalent: "")
+            editItem.target = self; menu.addItem(editItem)
         }
         return menu
     }
     @objc private func choose() { onChoose?() }
     @objc private func toggleFavorite() { onFavorite?() }
     @objc private func addAlias() { onAlias?() }
+    @objc private func editLocalItem() { onEditLocalItem?() }
 }
 
 final class PickerPanel: NSPanel {
@@ -117,6 +126,7 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
     private let localPacks: LocalContentPackStore
     private let assetResolver: CompositeContentAssetResolver
     var onChoose: ((ContentItem) -> Void)?
+    var onEditLocalItem: ((ContentItem) -> Void)?
     var onSettings: (() -> Void)?
     var onClose: (() -> Void)?
     private var search: NSSearchField!
@@ -249,11 +259,14 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
         statusLabel = label("↵ insert  ·  esc close", NSRect(x: 559, y: 537, width: 163, height: 19), in: root, size: 10, color: Palette.muted)
         statusLabel.alignment = .right
     }
-    func show(targetName: String?, startingCategory: String = "For you") {
+    func show(targetName: String?, startingCategory: String = "For you", selectedItemID: String? = nil) {
         self.targetName = targetName
         reloadCatalog()
         search.stringValue = ""; category = startingCategory
         refreshPermission(); refresh()
+        if let selectedItemID, let index = results.firstIndex(where: { $0.id == selectedItemID }) {
+            select(index, scrollTo: true)
+        }
         let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main
         if let screen {
             let frame = screen.visibleFrame
@@ -307,6 +320,9 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
             tile.onHover = { [weak self] in self?.select(index, scrollTo: false) }
             tile.onFavorite = { [weak self] in self?.toggleFavorite(item); self?.refresh() }
             tile.onAlias = { [weak self] in self?.editAlias(for: item) }
+            if LocalContentPackStore.isLocal(item), onEditLocalItem != nil {
+                tile.onEditLocalItem = { [weak self] in self?.onEditLocalItem?(item) }
+            }
             grid.addSubview(tile); tiles.append(tile)
         }
         if results.isEmpty {

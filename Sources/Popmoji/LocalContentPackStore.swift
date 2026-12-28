@@ -4,6 +4,7 @@ import CoreGraphics
 
 enum LocalPackError: LocalizedError {
     case invalidName, invalidCount, libraryFull, invalidImage(String), invalidManifest, packExists, incompletePack
+    case invalidItemMetadata(String), itemChanged, manifestTooLarge
 
     var errorDescription: String? {
         switch self {
@@ -14,8 +15,20 @@ enum LocalPackError: LocalizedError {
         case .invalidManifest: return "The local pack is damaged or unsupported."
         case .packExists: return "A pack with this identity already exists. Nothing was replaced."
         case .incompletePack: return "One or more pack images are missing or unavailable."
+        case .invalidItemMetadata(let field): return "Check \(field). Enter a valid value within the stated limits."
+        case .itemChanged: return "This item changed or is no longer in your library. Reopen the picker and try again."
+        case .manifestTooLarge: return "This pack's metadata exceeds the supported manifest size."
         }
     }
+}
+
+/// Editable search/display fields only. Identity, source and asset path are not editable.
+struct LocalPackItemMetadata {
+    let name: String
+    let description: String
+    let aliases: [String]
+    let tags: [String]
+    let altText: String
 }
 
 /// Local-only, app-managed packs. Every import is staged and committed as one directory.
@@ -25,6 +38,11 @@ struct LocalContentPackStore: ContentProvider, ContentAssetResolver {
     static let maxBytes = 20 * 1024 * 1024
     static let maxInputDimension = 8192
     static let outputDimension = 512
+    private static let maxManifestBytes = 512 * 1024
+    static let maxItemNameLength = 120
+    static let maxItemTextLength = 300
+    static let maxItemTerms = 32
+    static let maxItemTermLength = 80
 
     let root: URL
     private let files = FileManager.default
@@ -86,7 +104,7 @@ struct LocalContentPackStore: ContentProvider, ContentAssetResolver {
 
     private func readManifest(in folder: URL, expectedID: String? = nil) throws -> ContentPackManifest {
         let manifestURL = folder.appendingPathComponent("manifest.json")
-        guard directory(folder), regularFile(manifestURL, maxBytes: 512 * 1024)
+        guard directory(folder), regularFile(manifestURL, maxBytes: Self.maxManifestBytes)
         else { throw LocalPackError.invalidManifest }
         let manifest = try JSONDecoder().decode(ContentPackManifest.self, from: Data(contentsOf: manifestURL))
         guard manifest.version == 1, Self.validPackID(manifest.id),
@@ -109,7 +127,9 @@ struct LocalContentPackStore: ContentProvider, ContentAssetResolver {
     private func writeManifest(_ manifest: ContentPackManifest, in folder: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(manifest).write(to: folder.appendingPathComponent("manifest.json"), options: .atomic)
+        let data = try encoder.encode(manifest)
+        guard data.count <= Self.maxManifestBytes else { throw LocalPackError.manifestTooLarge }
+        try data.write(to: folder.appendingPathComponent("manifest.json"), options: .atomic)
     }
 
     /// Lists valid pack metadata, including packs whose assets are partially unavailable.
@@ -153,6 +173,58 @@ struct LocalContentPackStore: ContentProvider, ContentAssetResolver {
         let renamed = ContentPackManifest(id: id, name: name, version: old.version, items: items)
         try writeManifest(renamed, in: folder)
         return renamed
+    }
+
+    private func cleanItemText(_ input: String, field: String, limit: Int) throws -> String {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.count <= limit, value.utf8.count <= limit * 4,
+              !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+        else { throw LocalPackError.invalidItemMetadata(field) }
+        return value
+    }
+
+    private func cleanItemTerms(_ inputs: [String], field: String) throws -> [String] {
+        guard inputs.count <= Self.maxItemTerms else { throw LocalPackError.invalidItemMetadata(field) }
+        var seen = Set<String>()
+        var terms: [String] = []
+        for input in inputs {
+            let value = try cleanItemText(input, field: field, limit: Self.maxItemTermLength)
+            // Case-insensitive exact duplicates are redundant; preserve the first spelling.
+            if seen.insert(value.lowercased()).inserted { terms.append(value) }
+        }
+        return terms
+    }
+
+    /// Atomically edits one local item against its current manifest.
+    /// The editor's source snapshot prevents silently overwriting a concurrent metadata change.
+    /// Call serially with other store mutations, as for import and pack management.
+    @discardableResult
+    func updateItem(_ item: ContentItem, metadata: LocalPackItemMetadata) throws -> ContentItem {
+        guard Self.validItem(item, packID: item.source) else { throw LocalPackError.invalidManifest }
+        let folder = try localFolder(item.source)
+        let old = try readManifest(in: folder, expectedID: item.source)
+        guard let index = old.items.firstIndex(where: { $0.id == item.id }),
+              old.items[index] == item
+        else { throw LocalPackError.itemChanged }
+        guard url(for: item) != nil else { throw LocalPackError.incompletePack }
+
+        let name = try cleanItemText(metadata.name, field: "the reaction name", limit: Self.maxItemNameLength)
+        let description = try cleanItemText(metadata.description, field: "the description", limit: Self.maxItemTextLength)
+        let altText = try cleanItemText(metadata.altText, field: "the accessibility text", limit: Self.maxItemTextLength)
+        let aliases = try cleanItemTerms(metadata.aliases, field: "search aliases")
+        // The pack name remains searchable independently of edited tags.
+        let customTags = metadata.tags.filter {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != old.name.lowercased()
+        }
+        let tags = try cleanItemTerms(customTags, field: "tags") + [old.name]
+        let edited = ContentItem(id: item.id, kind: item.kind, name: name, description: description,
+            category: item.category, aliases: aliases, tags: tags, textValue: item.textValue,
+            assetPath: item.assetPath, altText: altText, source: item.source)
+        var items = old.items
+        items[index] = edited
+        let updated = ContentPackManifest(id: old.id, name: old.name, version: old.version, items: items)
+        try writeManifest(updated, in: folder)
+        return edited
     }
 
     /// Writes a portable directory into a user-selected destination, without replacing existing data.
