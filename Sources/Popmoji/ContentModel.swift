@@ -117,7 +117,21 @@ struct ContentCatalog {
     }
 }
 
-struct BundledContentAssetResolver {
+protocol ContentAssetResolver {
+    func url(for item: ContentItem) -> URL?
+}
+
+/// Routes imported items only to local storage and existing items to bundled resources.
+struct CompositeContentAssetResolver: ContentAssetResolver {
+    let local: LocalContentPackStore
+    let bundled = BundledContentAssetResolver()
+
+    func url(for item: ContentItem) -> URL? {
+        LocalContentPackStore.isLocal(item) ? local.url(for: item) : bundled.url(for: item)
+    }
+}
+
+struct BundledContentAssetResolver: ContentAssetResolver {
     let bundle: Bundle
 
     /// Resolves assets from the supplied resource bundle, defaulting to the app content bundle.

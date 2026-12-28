@@ -64,8 +64,9 @@ final class EmojiTile: NSButton {
             Palette.lavender.setFill(); NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 12, yRadius: 12).fill()
         }
         if let image = previewImage {
-            let side = min(bounds.width - 22, bounds.height - 16)
-            image.draw(in: NSRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side), from: .zero, operation: .sourceOver, fraction: 1)
+            let scale = min((bounds.width - 22) / max(1, image.size.width), (bounds.height - 16) / max(1, image.size.height))
+            let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+            image.draw(in: NSRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height), from: .zero, operation: .sourceOver, fraction: 1)
         } else {
             let font = item.kind == .unicodeEmoji ? (NSFont(name: "Apple Color Emoji", size: 29) ?? NSFont.systemFont(ofSize: 29)) : NSFont.systemFont(ofSize: 11)
             let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Palette.ink]
@@ -112,8 +113,9 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
     let panel: PickerPanel
     private let library: EmojiLibrary
     private let prefs: Preferences
-    private let catalog: ContentCatalog
-    private let assetResolver = BundledContentAssetResolver()
+    private var catalog: ContentCatalog
+    private let localPacks: LocalContentPackStore
+    private let assetResolver: CompositeContentAssetResolver
     var onChoose: ((ContentItem) -> Void)?
     var onSettings: (() -> Void)?
     var onClose: (() -> Void)?
@@ -140,12 +142,11 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
     private var columns = 8
 
     /// Builds the picker with Unicode content and any successfully loaded optional packs.
-    init(library: EmojiLibrary, preferences: Preferences) {
+    init(library: EmojiLibrary, preferences: Preferences, localPacks: LocalContentPackStore = .init()) {
         self.library = library; prefs = preferences
-        catalog = ContentCatalog(library: library, optionalProviders: [
-            BundledContentPackProvider(manifestName: "pickleball"),
-            BundledContentPackProvider(manifestName: "keyboard-creatures")
-        ])
+        self.localPacks = localPacks
+        assetResolver = CompositeContentAssetResolver(local: localPacks)
+        catalog = Self.makeCatalog(library: library, localPacks: localPacks)
         panel = PickerPanel(contentRect: NSRect(x: 0, y: 0, width: 740, height: 570),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         super.init()
@@ -177,6 +178,19 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
             }
         }
     }
+    private static func makeCatalog(library: EmojiLibrary, localPacks: LocalContentPackStore) -> ContentCatalog {
+        ContentCatalog(library: library, optionalProviders: [
+            BundledContentPackProvider(manifestName: "pickleball"),
+            BundledContentPackProvider(manifestName: "keyboard-creatures"),
+            localPacks
+        ])
+    }
+
+    func reloadCatalog() {
+        catalog = Self.makeCatalog(library: library, localPacks: localPacks)
+        if panel.isVisible { refresh() }
+    }
+
     private func buildUI() {
         let root = ColorView(frame: NSRect(x: 0, y: 0, width: 740, height: 570), color: Palette.paper, radius: 18)
         root.layer?.masksToBounds = true; panel.contentView = root
@@ -189,9 +203,10 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
         let icons = ["Smileys & Emotion": "☺", "People & Body": "☝", "Animals & Nature": "❀", "Food & Drink": "♨", "Travel & Places": "✈", "Activities": "⚽", "Objects": "♬", "Symbols": "♥", "Flags": "⚑"]
         let shortNames = ["Smileys & Emotion": "Smileys", "People & Body": "People", "Animals & Nature": "Nature", "Food & Drink": "Food & drink", "Travel & Places": "Travel"]
         choices.append(("Keyboard Creatures", "☺", "Text art"))
+        choices.append(("My packs", "▣", "My packs"))
         choices += library.categories.map { ($0, icons[$0] ?? "•", shortNames[$0] ?? $0) }
         for (index, choice) in choices.enumerated() {
-            let button = ActionButton("\(choice.1)   \(choice.2)", frame: NSRect(x: 10, y: 107 + index * 30, width: 145, height: 28)) { [weak self] in
+            let button = ActionButton("\(choice.1)   \(choice.2)", frame: NSRect(x: 10, y: 107 + index * 27, width: 145, height: 26)) { [weak self] in
                 self?.category = choice.0; self?.search.stringValue = ""; self?.refresh()
             }
             button.alignment = .left; button.contentTintColor = .init(white: 0.76, alpha: 1)
@@ -234,9 +249,10 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
         statusLabel = label("↵ insert  ·  esc close", NSRect(x: 559, y: 537, width: 163, height: 19), in: root, size: 10, color: Palette.muted)
         statusLabel.alignment = .right
     }
-    func show(targetName: String?) {
+    func show(targetName: String?, startingCategory: String = "For you") {
         self.targetName = targetName
-        search.stringValue = ""; category = "For you"
+        reloadCatalog()
+        search.stringValue = ""; category = startingCategory
         refreshPermission(); refresh()
         let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main
         if let screen {
@@ -264,7 +280,8 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
             var seen = Set<String>()
             source = catalog.items(forPreferenceKeys: (prefs.recents.prefix(16) + prefs.favorites + defaults).filter { seen.insert($0).inserted })
         case "All emoji": source = catalog.items
-        default: source = catalog.items.filter { $0.category == category }
+        case "My packs": source = catalog.items.filter { LocalContentPackStore.isLocal($0) }
+        default: source = catalog.items.filter { !LocalContentPackStore.isLocal($0) && $0.category == category }
         }
         // Search from the default landing section covers the entire library.
         let searchable = category == "For you" && !search.stringValue.isEmpty ? catalog.items : source
@@ -295,7 +312,7 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
         if results.isEmpty {
             label(category == "Recent" && search.stringValue.isEmpty ? "Your next favorite starts here." : "Nothing here just yet.",
                   NSRect(x: 50, y: 83, width: 450, height: 32), in: grid, size: 21, weight: .semibold)
-            label(search.stringValue.isEmpty ? "Pick an emoji, or explore another collection." : "Try a feeling, an object, or a shorter name.",
+            label(search.stringValue.isEmpty ? (category == "My packs" ? "Use Import Image Pack… in the menu bar to add your images." : "Pick an emoji, or explore another collection.") : "Try a feeling, an object, or a shorter name.",
                   NSRect(x: 50, y: 127, width: 450, height: 35), in: grid, size: 13, color: Palette.muted)
         }
         selected = 0; tiles.first?.selected = true; scroll.contentView.scroll(to: .zero)
@@ -345,9 +362,12 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
             largeEmoji.stringValue = "✦"; favoriteButton.isHidden = true; return
         }
         let item = results[selected]; largeEmoji.stringValue = item.kind == .unicodeEmoji ? rendered(item) : "●"
-        nameLabel.stringValue = item.description.capitalized; shortcodeLabel.stringValue = item.kind == .unicodeEmoji ? ":\(item.name):" : (item.textValue ?? ":\(item.name):")
+        nameLabel.stringValue = item.description.capitalized
+        if item.kind == .unicodeEmoji { shortcodeLabel.stringValue = ":\(item.name):" }
+        else if let text = item.textValue { shortcodeLabel.stringValue = text }
+        else { shortcodeLabel.stringValue = "Search: \(item.name)" }
         favoriteButton.isHidden = false; favoriteButton.title = prefs.favorites.contains(item.preferenceKey) ? "♥" : "♡"
-        statusLabel.stringValue = item.textValue == nil ? "↵ paste  ·  ⌘C copy" : (lastTrusted && targetName != nil ? "↵ insert  ·  ⌘C copy" : "↵ copy  ·  esc close")
+        statusLabel.stringValue = lastTrusted && targetName != nil ? (item.textValue == nil ? "↵ paste  ·  ⌘C copy" : "↵ insert  ·  ⌘C copy") : "↵ copy  ·  esc close"
         statusLabel.toolTip = item.textValue == nil ? "Copy image and attempt paste when permitted" : (targetName.map { "Insert into \($0)" } ?? "Copy to clipboard")
     }
     private func showTones() {
