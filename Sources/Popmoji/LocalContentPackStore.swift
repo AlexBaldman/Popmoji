@@ -4,7 +4,7 @@ import CoreGraphics
 
 enum LocalPackError: LocalizedError {
     case invalidName, invalidCount, libraryFull, invalidImage(String), invalidManifest, packExists, incompletePack
-    case invalidItemMetadata(String), itemChanged, manifestTooLarge
+    case invalidItemMetadata(String), itemChanged, manifestTooLarge, invalidBatchCount
 
     var errorDescription: String? {
         switch self {
@@ -18,6 +18,7 @@ enum LocalPackError: LocalizedError {
         case .invalidItemMetadata(let field): return "Check \(field). Enter a valid value within the stated limits."
         case .itemChanged: return "This item changed or is no longer in your library. Reopen the picker and try again."
         case .manifestTooLarge: return "This pack's metadata exceeds the supported manifest size."
+        case .invalidBatchCount: return "Select between 1 and 40 pack folders per restore."
         }
     }
 }
@@ -31,9 +32,26 @@ struct LocalPackItemMetadata {
     let altText: String
 }
 
+/// The restore operation is atomic per pack; failures never roll back other successful packs.
+struct LocalPackRestoreReport {
+    struct Failure {
+        let folder: String
+        let reason: String
+    }
+
+    var restored: [ContentPackManifest] = []
+    var skipped: [String] = []
+    var failures: [Failure] = []
+
+    var restoredImageCount: Int {
+        restored.reduce(0) { $0 + $1.items.count }
+    }
+}
+
 /// Local-only, app-managed packs. Every import is staged and committed as one directory.
 struct LocalContentPackStore: ContentProvider, ContentAssetResolver {
     static let maxImagesPerPack = 40
+    static let maxPacksPerRestore = 40
     static let maxLibraryImages = 200
     static let maxBytes = 20 * 1024 * 1024
     static let maxInputDimension = 8192
@@ -279,6 +297,61 @@ struct LocalContentPackStore: ContentProvider, ContentAssetResolver {
         try writeManifest(restored, in: stage)
         try files.moveItem(at: stage, to: final)
         return restored
+    }
+
+    /// Accepts direct pack folders or a collection folder with immediate .popmojipack children.
+    /// No archive extraction, recursive traversal, overwrite, or follow-on symlink traversal.
+    /// Discover all candidates before publishing anything, then restore each independently.
+    func restoreCollection(from selections: [URL]) throws -> LocalPackRestoreReport {
+        guard (1...Self.maxPacksPerRestore).contains(selections.count) else {
+            throw LocalPackError.invalidBatchCount
+        }
+        var report = LocalPackRestoreReport()
+        var candidates: [URL] = []
+        var seen = Set<String>()
+
+        func add(_ candidate: URL) throws {
+            guard seen.insert(candidate.standardizedFileURL.path).inserted else { return }
+            candidates.append(candidate)
+            guard candidates.count <= Self.maxPacksPerRestore else { throw LocalPackError.invalidBatchCount }
+        }
+
+        for selection in selections {
+            guard selection.isFileURL, directory(selection) else {
+                report.failures.append(.init(folder: selection.lastPathComponent, reason: "Not a regular directory."))
+                continue
+            }
+            let directManifest = selection.appendingPathComponent("manifest.json")
+            if selection.pathExtension.lowercased() == "popmojipack" || files.fileExists(atPath: directManifest.path) {
+                try add(selection)
+                continue
+            }
+            let children: [URL]
+            do {
+                children = try files.contentsOfDirectory(at: selection, includingPropertiesForKeys: nil,
+                    options: [.skipsHiddenFiles])
+                    .filter { $0.pathExtension.lowercased() == "popmojipack" }
+                    .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            } catch {
+                report.failures.append(.init(folder: selection.lastPathComponent, reason: error.localizedDescription))
+                continue
+            }
+            if children.isEmpty {
+                report.failures.append(.init(folder: selection.lastPathComponent, reason: "No .popmojipack folders found. Unzip the collection first."))
+            }
+            for child in children { try add(child) }
+        }
+
+        for folder in candidates {
+            do {
+                report.restored.append(try restorePack(from: folder))
+            } catch LocalPackError.packExists {
+                report.skipped.append(folder.lastPathComponent)
+            } catch {
+                report.failures.append(.init(folder: folder.lastPathComponent, reason: error.localizedDescription))
+            }
+        }
+        return report
     }
 
     /// Move only a validated app-managed directory to the system Trash. Keep preferences for restores.

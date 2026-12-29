@@ -105,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let importItem = addMenuItem(importingPack ? "Importing Image Pack…" : "Import Image Pack…", action: #selector(importImagePack), to: menu)
         importItem.isEnabled = !importingPack
         addMenuItem("Manage Packs…", action: #selector(managePacks), to: menu).isEnabled = !importingPack
-        addMenuItem("Restore Pack Folder…", action: #selector(restorePackFolder), to: menu).isEnabled = !importingPack
+        addMenuItem("Restore Packs…", action: #selector(restorePackFolder), to: menu).isEnabled = !importingPack
         addMenuItem("Preferences…", action: #selector(showPreferences), to: menu)
         if !Accessibility.trusted { addMenuItem("Enable Accessibility…", action: #selector(enableAccessibility), to: menu) }
         menu.addItem(.separator())
@@ -323,27 +323,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func presentRestoreReport(_ report: LocalPackRestoreReport) {
+        let alert = NSAlert()
+        alert.messageText = report.failures.isEmpty ? "Pack restore complete" : "Pack restore finished with issues"
+        alert.informativeText = "\(report.restored.count) restored · \(report.restoredImageCount) images · \(report.skipped.count) already installed · \(report.failures.count) failed. Existing packs were not replaced."
+        if !report.failures.isEmpty { alert.alertStyle = .warning }
+        let details = report.restored.map { "Restored: \($0.name) (\($0.items.count) images)" }
+            + report.skipped.map { "Skipped: \($0) — already installed" }
+            + report.failures.map { "Failed: \($0.folder) — \($0.reason)" }
+        if !details.isEmpty {
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 440, height: 180))
+            scroll.hasVerticalScroller = true
+            scroll.borderType = .bezelBorder
+            let view = NSTextView(frame: scroll.bounds)
+            view.isEditable = false; view.isSelectable = true
+            view.isVerticallyResizable = true; view.isHorizontallyResizable = false
+            view.autoresizingMask = [.width]
+            view.textContainer?.widthTracksTextView = true
+            view.font = .systemFont(ofSize: 12)
+            view.string = details.joined(separator: "\n")
+            scroll.documentView = view
+            alert.accessoryView = scroll
+        }
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
     @objc private func restorePackFolder() {
         guard !importingPack else { return }
         importingPack = true
         picker.hide(); monitor.reset()
         NSApp.activate(ignoringOtherApps: true)
-        guard let folder = choosePackFolder(title: "Restore a pack folder",
-            message: "Select an exported .popmojipack folder you have permission to use. Existing packs will not be replaced.")
-        else { importingPack = false; return }
+        let panel = NSOpenPanel()
+        panel.title = "Restore emoji packs"
+        panel.message = "Choose one or more .popmojipack folders, or an unzipped collection folder containing packs. Existing packs will not be replaced."
+        panel.canChooseDirectories = true; panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.treatsFilePackagesAsDirectories = true
+        guard panel.runModal() == .OK else { importingPack = false; return }
+        let folders = panel.urls
         let store = localPacks
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try store.restorePack(from: folder) }
+            let result = Result { try store.restoreCollection(from: folders) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.importingPack = false
                 switch result {
-                case .success(let pack):
-                    self.targetApp = nil
-                    self.packMessage("Pack restored", detail: "\(pack.name) is available in My packs.")
-                    self.picker.show(targetName: nil, startingCategory: "My packs")
+                case .success(let report):
+                    self.presentRestoreReport(report)
+                    if !report.restored.isEmpty {
+                        self.targetApp = nil
+                        self.picker.show(targetName: nil, startingCategory: "My packs")
+                    }
                 case .failure(let error):
-                    self.packMessage("Couldn't restore the pack", detail: error.localizedDescription)
+                    self.packMessage("Couldn't restore the collection", detail: error.localizedDescription)
                 }
             }
         }
