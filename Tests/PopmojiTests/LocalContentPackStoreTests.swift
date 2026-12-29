@@ -275,4 +275,66 @@ final class LocalContentPackStoreTests: XCTestCase {
             XCTAssertEqual(try store.loadItems(), [edited])
         }
     }
+    func testRestoreCollectionSkipsDuplicatesAndReportsBrokenPacks() throws {
+        try withStore { store, sandbox in
+            let source = sandbox.appendingPathComponent("reaction.png")
+            try image(at: source, width: 32, height: 32)
+            let author = LocalContentPackStore(root: sandbox.appendingPathComponent("author"))
+            let first = try author.importImages([source], name: "First")
+            let second = try author.importImages([source], name: "Second")
+            let collection = sandbox.appendingPathComponent("collection", isDirectory: true)
+            try FileManager.default.createDirectory(at: collection, withIntermediateDirectories: false)
+            let firstFolder = try author.exportPack(first.id, to: collection)
+            _ = try author.exportPack(second.id, to: collection)
+            let broken = collection.appendingPathComponent("broken.popmojipack")
+            try FileManager.default.createDirectory(at: broken, withIntermediateDirectories: false)
+            try Data("broken".utf8).write(to: broken.appendingPathComponent("manifest.json"))
+            // An unrelated file or nested collection is not treated as a pack.
+            try Data("index".utf8).write(to: collection.appendingPathComponent("README.txt"))
+            let nested = collection.appendingPathComponent("nested")
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
+            _ = try author.exportPack(first.id, to: nested)
+            _ = try store.restorePack(from: firstFolder)
+
+            let report = try store.restoreCollection(from: [collection, firstFolder])
+            XCTAssertEqual(report.restored, [second])
+            XCTAssertEqual(report.restoredImageCount, 1)
+            XCTAssertEqual(report.skipped, [firstFolder.lastPathComponent])
+            XCTAssertEqual(report.failures.map(\.folder), ["broken.popmojipack"])
+            XCTAssertEqual(Set(try store.loadItems().map(\.id)), Set((first.items + second.items).map(\.id)))
+        }
+    }
+
+    func testRestoreCollectionRejectsOversizedDiscoveryBeforePublishing() throws {
+        try withStore { store, sandbox in
+            let source = sandbox.appendingPathComponent("reaction.png")
+            try image(at: source, width: 32, height: 32)
+            let author = LocalContentPackStore(root: sandbox.appendingPathComponent("author"))
+            let first = try author.importImages([source], name: "First")
+            let collection = sandbox.appendingPathComponent("collection")
+            try FileManager.default.createDirectory(at: collection, withIntermediateDirectories: false)
+            _ = try author.exportPack(first.id, to: collection)
+            for index in 0..<LocalContentPackStore.maxPacksPerRestore {
+                try FileManager.default.createDirectory(at: collection.appendingPathComponent("\(index).popmojipack"),
+                    withIntermediateDirectories: false)
+            }
+            XCTAssertThrowsError(try store.restoreCollection(from: [collection]))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: store.root.path))
+            XCTAssertThrowsError(try store.restoreCollection(from: []))
+        }
+    }
+
+    func testRestoreCollectionReportsEmptyAndSymlinkFolders() throws {
+        try withStore { store, sandbox in
+            let empty = sandbox.appendingPathComponent("empty")
+            try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: false)
+            let linked = sandbox.appendingPathComponent("linked.popmojipack")
+            try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: empty)
+            let report = try store.restoreCollection(from: [empty, linked])
+            XCTAssertTrue(report.restored.isEmpty)
+            XCTAssertTrue(report.skipped.isEmpty)
+            XCTAssertEqual(report.failures.map(\.folder), ["empty", "linked.popmojipack"])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: store.root.path))
+        }
+    }
 }
