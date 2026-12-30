@@ -11,7 +11,7 @@ enum LocalPackError: LocalizedError {
         case .invalidName: return "Enter a pack name between 1 and 80 characters."
         case .invalidCount: return "Choose between 1 and 40 images."
         case .libraryFull: return "Your local library is limited to 200 images in this preview."
-        case .invalidImage(let name): return "\(name) is not a supported static PNG or JPEG (20 MB and 8192 pixels per side maximum)."
+        case .invalidImage(let name): return "\(name) is not a supported PNG, JPEG or GIF within the import limits (20 MB; GIFs up to 512 px per side and 120 frames)."
         case .invalidManifest: return "The local pack is damaged or unsupported."
         case .packExists: return "A pack with this identity already exists. Nothing was replaced."
         case .incompletePack: return "One or more pack images are missing or unavailable."
@@ -56,6 +56,9 @@ struct LocalContentPackStore: ContentProvider, ContentAssetResolver {
     static let maxBytes = 20 * 1024 * 1024
     static let maxInputDimension = 8192
     static let outputDimension = 512
+    static let maxGIFFrames = 120
+    static let maxGIFDimension = 512
+    private static let maxGIFPixels = 32 * 1024 * 1024
     private static let maxManifestBytes = 512 * 1024
     static let maxItemNameLength = 120
     static let maxItemTextLength = 300
@@ -85,11 +88,11 @@ struct LocalContentPackStore: ContentProvider, ContentAssetResolver {
     }
 
     private static func validItem(_ item: ContentItem, packID: String) -> Bool {
-        guard validPackID(packID), item.source == packID, item.kind == .customEmoji,
+        guard validPackID(packID), item.source == packID, (item.kind == .customEmoji || item.kind == .gif),
               item.textValue == nil, item.id.hasPrefix(packID + ":") else { return false }
         let suffix = String(item.id.dropFirst(packID.count + 1))
         guard let uuid = UUID(uuidString: suffix), suffix == uuid.uuidString.lowercased() else { return false }
-        return item.assetPath == suffix + ".png"
+        return item.assetPath == suffix + (item.kind == .gif ? ".gif" : ".png")
     }
 
     private func regularFile(_ url: URL, maxBytes: Int) -> Bool {
@@ -269,7 +272,7 @@ struct LocalContentPackStore: ContentProvider, ContentAssetResolver {
         return final
     }
 
-    /// Revalidates portable pack data and normalizes pixels. Restoring keeps IDs, never overwrites.
+    /// Revalidates portable pack data; normalizes static pixels and preserves original GIF bytes. Restoring keeps IDs, never overwrites.
     @discardableResult
     func restorePack(from folder: URL) throws -> ContentPackManifest {
         guard folder.isFileURL else { throw LocalPackError.invalidManifest }
@@ -284,7 +287,13 @@ struct LocalContentPackStore: ContentProvider, ContentAssetResolver {
         defer { try? files.removeItem(at: stage) }
         for item in manifest.items {
             guard let path = item.assetPath else { throw LocalPackError.invalidManifest }
-            try normalizeImage(folder.appendingPathComponent(path), to: stage.appendingPathComponent(path))
+            let input = folder.appendingPathComponent(path)
+            let output = stage.appendingPathComponent(path)
+            if item.kind == .gif {
+                try validatedGIFData(input).write(to: output)
+            } else {
+                try normalizeImage(input, to: output)
+            }
         }
         // Derive category and pack tag from the manifest instead of trusting external metadata.
         let name = try cleanName(manifest.name)
@@ -363,7 +372,7 @@ struct LocalContentPackStore: ContentProvider, ContentAssetResolver {
         try moveToTrash(folder)
     }
 
-    /// Imports only explicit user-selected static images. Original files are never modified.
+    /// Imports only explicit user-selected PNG, JPEG and GIF images. Original files are never modified.
     /// Call serially; the UI permits a single import at a time.
     @discardableResult
     func importImages(_ urls: [URL], name: String) throws -> ContentPackManifest {
@@ -382,11 +391,17 @@ struct LocalContentPackStore: ContentProvider, ContentAssetResolver {
         var items: [ContentItem] = []
         for input in urls {
             let token = UUID().uuidString.lowercased()
-            let asset = token + ".png"
+            let animated = try isGIF(input)
+            let asset = token + (animated ? ".gif" : ".png")
             let title = String(input.deletingPathExtension().lastPathComponent.prefix(120))
             let display = title.isEmpty ? "Custom image" : title
-            try normalizeImage(input, to: staging.appendingPathComponent(asset))
-            items.append(ContentItem(id: packID + ":" + token, kind: .customEmoji,
+            let output = staging.appendingPathComponent(asset)
+            if animated {
+                try validatedGIFData(input).write(to: output)
+            } else {
+                try normalizeImage(input, to: output)
+            }
+            items.append(ContentItem(id: packID + ":" + token, kind: animated ? .gif : .customEmoji,
                 name: display, description: display, category: name,
                 aliases: [], tags: [name], textValue: nil, assetPath: asset,
                 altText: display, source: packID))
@@ -395,6 +410,50 @@ struct LocalContentPackStore: ContentProvider, ContentAssetResolver {
         try writeManifest(manifest, in: staging)
         try files.moveItem(at: staging, to: final)
         return manifest
+    }
+
+    /// Identify by decoded file type, never a filename extension.
+    private func isGIF(_ input: URL) throws -> Bool {
+        guard input.isFileURL, regularFile(input, maxBytes: Self.maxBytes),
+              let source = CGImageSourceCreateWithURL(input as CFURL, nil),
+              let type = CGImageSourceGetType(source)
+        else { throw LocalPackError.invalidImage(input.lastPathComponent) }
+        return type as String == "com.compuserve.gif"
+    }
+
+    /// Keep the original bytes, including frame delays, transparency and looping metadata.
+    /// Bound both the canvas and total decoded pixels before asking ImageIO to decode frames.
+    private func validatedGIFData(_ input: URL) throws -> Data {
+        let error = LocalPackError.invalidImage(input.lastPathComponent)
+        guard input.isFileURL, regularFile(input, maxBytes: Self.maxBytes) else { throw error }
+        let data = try Data(contentsOf: input)
+        guard (1...Self.maxBytes).contains(data.count),
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let type = CGImageSourceGetType(source), type as String == "com.compuserve.gif",
+              CGImageSourceGetStatus(source) == .statusComplete
+        else { throw error }
+        let count = CGImageSourceGetCount(source)
+        guard (1...Self.maxGIFFrames).contains(count),
+              let canvas = CGImageSourceCopyProperties(source, nil) as? [CFString: Any],
+              let width = (canvas[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (canvas[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              (1...Self.maxGIFDimension).contains(width), (1...Self.maxGIFDimension).contains(height),
+              width * height * count <= Self.maxGIFPixels
+        else { throw error }
+        for index in 0..<count {
+            guard let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+                  let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+                  let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+                  (1...Self.maxGIFDimension).contains(w), (1...Self.maxGIFDimension).contains(h)
+            else { throw error }
+        }
+        for index in 0..<count {
+            guard CGImageSourceGetStatusAtIndex(source, index) == .statusComplete,
+                  CGImageSourceCreateImageAtIndex(source, index,
+                      [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) != nil
+            else { throw error }
+        }
+        return data
     }
 
     private func normalizeImage(_ input: URL, to output: URL) throws {
