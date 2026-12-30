@@ -260,12 +260,35 @@ struct MacOSImageInsertionAdapter: ContentInsertionAdapter {
 
     /// Loads the image before writing it; throws if decoding or the clipboard write fails.
     /// The writer can target an isolated pasteboard or simulate a rejected write in tests.
-    func copy(_ item: ContentItem, writeImage: (NSImage) -> Bool = { image in
+    static let gifPasteboardType = NSPasteboard.PasteboardType("com.compuserve.gif")
+
+    static func writeGIF(_ data: Data, to pasteboard: NSPasteboard = .general) -> Bool {
+        let item = NSPasteboardItem()
+        guard item.setData(data, forType: gifPasteboardType) else { return false }
+        pasteboard.clearContents()
+        return pasteboard.writeObjects([item])
+    }
+
+    func copy(_ item: ContentItem, writeGIF: (Data) -> Bool = { data in
+        MacOSImageInsertionAdapter.writeGIF(data)
+    }, writeImage: (NSImage) -> Bool = { image in
         NSPasteboard.general.clearContents()
         return NSPasteboard.general.writeObjects([image])
     }) throws {
         _ = try plan(for: item)
-        guard let url = resolver.url(for: item), let image = NSImage(contentsOf: url) else {
+        guard let url = resolver.url(for: item) else {
+            throw ContentModelError.missingPayload(item.id)
+        }
+        if item.kind == .gif {
+            let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            guard let size, (1...LocalContentPackStore.maxBytes).contains(size),
+                  let data = try? Data(contentsOf: url), (1...LocalContentPackStore.maxBytes).contains(data.count),
+                  data.starts(with: Data("GIF87a".utf8)) || data.starts(with: Data("GIF89a".utf8))
+            else { throw ContentModelError.missingPayload(item.id) }
+            guard writeGIF(data) else { throw ContentModelError.clipboardWriteFailed }
+            return
+        }
+        guard let image = NSImage(contentsOf: url) else {
             throw ContentModelError.missingPayload(item.id)
         }
         guard writeImage(image) else {

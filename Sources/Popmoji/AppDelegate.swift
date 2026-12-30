@@ -124,8 +124,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let panel = NSOpenPanel()
         panel.title = "Choose images for a pack"
-        panel.message = "Choose up to 40 static PNG or JPEG images you have permission to use."
-        panel.allowedContentTypes = [.png, .jpeg]
+        panel.message = "Choose up to 40 PNG, JPEG or GIF images you have permission to use."
+        panel.allowedContentTypes = [.png, .jpeg, .gif]
         panel.allowsMultipleSelection = true
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -133,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let urls = panel.urls
         let prompt = NSAlert()
         prompt.messageText = "Name your image pack"
-        prompt.informativeText = "Images are stored locally as optimized PNGs. Originals stay unchanged."
+        prompt.informativeText = "Static images become optimized PNGs. GIFs retain their original animation bytes. Originals stay unchanged."
         prompt.addButton(withTitle: "Import"); prompt.addButton(withTitle: "Cancel")
         let name = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
         name.placeholderString = "e.g. My reactions"

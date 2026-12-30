@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 
 enum Palette {
     static let ink = NSColor(srgbRed: 0.12, green: 0.14, blue: 0.19, alpha: 1)
@@ -55,7 +56,8 @@ final class EmojiTile: NSButton {
         let local = LocalContentPackStore.isLocal(item)
         toolTip = local ? "\(item.description) · Search: \(item.name)" : "\(item.description)  :\(item.name):"
         setAccessibilityLabel(item.altText)
-        if local { setAccessibilityHelp("Copy or paste the reaction. Right-click to edit details or favorites.") }
+        if item.kind == .gif { setAccessibilityHelp("Copy original GIF. Animation depends on the receiving app. Right-click for options.") }
+        else if local { setAccessibilityHelp("Copy or paste the reaction. Right-click to edit details or favorites.") }
         else {
             setAccessibilityHelp(item.kind == .unicodeEmoji
                 ? "Insert :\(item.name):. Right-click for favorites and custom aliases."
@@ -361,7 +363,7 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
             }
         }
         prefs.record(item)
-        statusLabel.stringValue = "Copied. Paste anywhere."
+        statusLabel.stringValue = item.kind == .gif ? "GIF copied. Paste in a compatible app." : "Copied. Paste anywhere."
         statusLabel.toolTip = nil
     }
     /// Toggles the selected favorite and updates the visible collection or footer.
@@ -384,7 +386,7 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
         else { shortcodeLabel.stringValue = "Search: \(item.name)" }
         favoriteButton.isHidden = false; favoriteButton.title = prefs.favorites.contains(item.preferenceKey) ? "♥" : "♡"
         statusLabel.stringValue = lastTrusted && targetName != nil ? (item.textValue == nil ? "↵ paste  ·  ⌘C copy" : "↵ insert  ·  ⌘C copy") : "↵ copy  ·  esc close"
-        statusLabel.toolTip = item.textValue == nil ? "Copy image and attempt paste when permitted" : (targetName.map { "Insert into \($0)" } ?? "Copy to clipboard")
+        statusLabel.toolTip = item.kind == .gif ? "Copy original GIF; animation depends on the receiving app" : item.textValue == nil ? "Copy image and attempt paste when permitted" : (targetName.map { "Insert into \($0)" } ?? "Copy to clipboard")
     }
     private func showTones() {
         let menu = NSMenu()
@@ -406,7 +408,16 @@ final class PickerController: NSObject, NSSearchFieldDelegate {
     }
     /// Decodes the bundled image preview, returning nil for absent or invalid assets.
     private func image(_ item: ContentItem) -> NSImage? {
-        assetResolver.url(for: item).flatMap(NSImage.init(contentsOf:))
+        guard let url = assetResolver.url(for: item) else { return nil }
+        if item.kind == .gif {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let first = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 128
+                  ] as CFDictionary) else { return nil }
+            return NSImage(cgImage: first, size: NSSize(width: CGFloat(first.width), height: CGFloat(first.height)))
+        }
+        return NSImage(contentsOf: url)
     }
     /// Changes favorites using stable catalog identities.
     private func toggleFavorite(_ item: ContentItem) {

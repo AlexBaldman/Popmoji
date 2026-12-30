@@ -24,6 +24,83 @@ final class LocalContentPackStoreTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(dest))
     }
 
+    private func gif(at url: URL, width: Int = 32, frames: Int = 2) throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: 32,
+            bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "com.compuserve.gif" as CFString, frames, nil))
+        CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
+        for index in 0..<frames {
+            context.setFillColor(red: index.isMultiple(of: 2) ? 1 : 0, green: 0.2, blue: 0.5, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: CGFloat(width), height: 32))
+            let pixels = try XCTUnwrap(context.makeImage())
+            CGImageDestinationAddImage(dest, pixels,
+                [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.1]] as CFDictionary)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+    }
+
+    func testGIFImportExportRestoreAndClipboardPreserveBytes() throws {
+        try withStore { store, sandbox in
+            let input = sandbox.appendingPathComponent("bounce.gif")
+            let still = sandbox.appendingPathComponent("still.png")
+            try gif(at: input)
+            try image(at: still)
+            let original = try Data(contentsOf: input)
+            let pack = try store.importImages([input, still], name: "Motion")
+            let item = try XCTUnwrap(pack.items.first)
+            XCTAssertEqual(item.kind, .gif)
+            XCTAssertTrue(try XCTUnwrap(item.assetPath).hasSuffix(".gif"))
+            XCTAssertEqual(pack.items.last?.kind, .customEmoji)
+            XCTAssertEqual(try Data(contentsOf: XCTUnwrap(store.url(for: item))), original)
+            let exported = try store.exportPack(pack.id, to: sandbox)
+            let restoredStore = LocalContentPackStore(root: sandbox.appendingPathComponent("restored"))
+            XCTAssertEqual(try restoredStore.restorePack(from: exported), pack)
+            let asset = try XCTUnwrap(restoredStore.url(for: item))
+            XCTAssertEqual(try Data(contentsOf: asset), original)
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(asset as CFURL, nil))
+            XCTAssertEqual(CGImageSourceGetCount(source), 2)
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            let adapter = MacOSImageInsertionAdapter(resolver: restoredStore)
+            try adapter.copy(item, writeGIF: { data in
+                MacOSImageInsertionAdapter.writeGIF(data, to: pasteboard)
+            }, writeImage: { _ in XCTFail("GIF must not be flattened"); return false })
+            XCTAssertEqual(pasteboard.data(forType: MacOSImageInsertionAdapter.gifPasteboardType), original)
+            XCTAssertThrowsError(try adapter.copy(item, writeGIF: { _ in false }))
+        }
+    }
+
+    func testOversizeGIFRejectsWholeBatch() throws {
+        try withStore { store, sandbox in
+            let good = sandbox.appendingPathComponent("good.png")
+            let oversized = sandbox.appendingPathComponent("oversized.gif")
+            try image(at: good)
+            try gif(at: oversized, width: LocalContentPackStore.maxGIFDimension + 1)
+            XCTAssertThrowsError(try store.importImages([good, oversized], name: "Too big"))
+            XCTAssertEqual(try store.loadItems(), [])
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.root.path), [])
+        }
+    }
+
+    func testGIFFrameLimitAndMismatchedRestoreAreRejected() throws {
+        try withStore { store, sandbox in
+            let long = sandbox.appendingPathComponent("long.gif")
+            try gif(at: long, frames: LocalContentPackStore.maxGIFFrames + 1)
+            XCTAssertThrowsError(try store.importImages([long], name: "Too long"))
+            let good = sandbox.appendingPathComponent("good.gif")
+            try gif(at: good)
+            let pack = try store.importImages([good], name: "Good")
+            let exported = try store.exportPack(pack.id, to: sandbox)
+            let path = try XCTUnwrap(pack.items.first?.assetPath)
+            try FileManager.default.removeItem(at: exported.appendingPathComponent(path))
+            try image(at: exported.appendingPathComponent(path))
+            let restored = LocalContentPackStore(root: sandbox.appendingPathComponent("restored"))
+            XCTAssertThrowsError(try restored.restorePack(from: exported))
+            XCTAssertEqual(try restored.loadItems(), [])
+        }
+    }
+
     func testImportResizesAndPreservesIdentityAcrossReload() throws {
         try withStore { store, sandbox in
             let input = sandbox.appendingPathComponent("party duck.png")
